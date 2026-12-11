@@ -639,6 +639,105 @@ export type AiModelUsage = {
   estimated_cost_usd: string;
 };
 
+export type AiApproval = {
+  id: string;
+  run_id: string;
+  ticket_id: string;
+  ticket_number?: string;
+  ticket_subject?: string;
+  agent_key: string;
+  action_type:
+    | "update_ticket_priority"
+    | "reassign_ticket_team"
+    | "post_internal_note"
+    | "post_public_reply";
+  title: string;
+  rationale: string;
+  risk_level: "low" | "medium" | "high";
+  payload: Record<string, unknown>;
+  supporting_evidence: string[];
+  status: "pending" | "approved" | "rejected" | "executed" | "failed";
+  decided_by_name?: string | null;
+  decision_note: string | null;
+  decided_at: string | null;
+  executed_at: string | null;
+  execution_result: Record<string, unknown> | null;
+  error: string | null;
+  created_at: string;
+};
+
+export type AiDashboardMetrics = {
+  periodDays: number;
+  summary: {
+    total_runs: number;
+    active_runs: number;
+    awaiting_approval_runs: number;
+    completed_runs: number;
+    failed_runs: number;
+    avg_duration_ms: number;
+    total_tokens: number;
+    total_input_tokens: number;
+    total_output_tokens: number;
+    estimated_cost_usd: number;
+    avg_llm_latency_ms: number;
+    pending_approvals: number;
+    executed_approvals: number;
+    rejected_approvals: number;
+    indexed_documents: number;
+    knowledge_chunks: number;
+    embedded_chunks: number;
+    memories: { working: number; episodic: number; semantic: number };
+  };
+  evaluations: {
+    approved: number;
+    revise: number;
+    insufficient_evidence: number;
+    avg_confidence: number;
+    avg_evidence_sufficiency: number;
+  };
+  by_model: Array<{
+    provider: string;
+    model: string;
+    calls: number;
+    input_tokens: number;
+    output_tokens: number;
+    avg_latency_ms: number;
+    estimated_cost_usd: number;
+  }>;
+  by_agent: Array<{
+    agent_key: string;
+    executions: number;
+    succeeded: number;
+    failed: number;
+    avg_duration_ms: number;
+    total_tokens: number;
+    success_rate: number;
+  }>;
+  recent_runs: Array<{
+    id: string;
+    ticket_id: string;
+    ticket_number: string;
+    ticket_subject: string;
+    status: string;
+    severity: string | null;
+    tokens_used: number;
+    created_at: string;
+    completed_at: string | null;
+  }>;
+};
+
+export type AiAgentDefinition = {
+  id: string;
+  agent_key: string;
+  display_name: string;
+  role_description: string;
+  allowed_tools: string[];
+  model_config: Record<string, unknown>;
+  limits: Record<string, unknown>;
+  is_active: boolean;
+  updated_at: string;
+};
+
 export type AiRunDetail = {
   run: AiRun;
   steps: AiRunStep[];
@@ -650,4 +749,5 @@ export type AiRunDetail = {
   a2a_tasks?: AiA2ATask[];
   a2a_messages?: AiA2AMessage[];
   run_memories?: AiMemoryRow[];
+  approvals?: AiApproval[];
 };

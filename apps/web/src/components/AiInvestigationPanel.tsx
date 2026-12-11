@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, errorMessage, formatDate, humanize, post } from "../api.js";
 import { EmptyState, ErrorAlert } from "../components.js";
-import type { AiEvaluation, AiRun, AiRunDetail, AiStatus } from "../types.js";
+import type { AiApproval, AiEvaluation, AiRun, AiRunDetail, AiStatus } from "../types.js";
 
 function severityTone(severity: string): string {
   switch (severity) {
@@ -52,6 +52,7 @@ export function AiInvestigationPanel({
   const [error, setError] = useState<string | null>(null);
   const [showTimeline, setShowTimeline] = useState(true);
   const [showA2A, setShowA2A] = useState(false);
+  const [decidingId, setDecidingId] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -127,11 +128,35 @@ export function AiInvestigationPanel({
         a2a_tasks: [],
         a2a_messages: [],
         run_memories: [],
+        approvals: [],
       });
     } catch (caught) {
       setError(errorMessage(caught));
     } finally {
       setStarting(false);
+    }
+  }
+
+  async function handleApprovalDecision(
+    approval: AiApproval,
+    decision: "approve" | "reject",
+  ): Promise<void> {
+    setDecidingId(approval.id);
+    setError(null);
+    try {
+      await post<{ approval: AiApproval }>(
+        `/t/${tenantSlug}/ai/approvals/${approval.id}/decision`,
+        { decision },
+      );
+      if (selectedRunId) {
+        const refreshed = await api<AiRunDetail>(`/t/${tenantSlug}/ai/runs/${selectedRunId}`);
+        setDetail(refreshed);
+        setRuns((prev) => prev.map((item) => (item.id === refreshed.run.id ? refreshed.run : item)));
+      }
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setDecidingId(null);
     }
   }
 
@@ -146,6 +171,7 @@ export function AiInvestigationPanel({
   const evaluations = detail?.evaluations ?? [];
   const a2aMessages = detail?.a2a_messages ?? [];
   const runMemories = detail?.run_memories ?? [];
+  const approvals = detail?.approvals ?? [];
   const latestEvaluation = evaluations.at(-1) ?? null;
   const latestPlan = plans.at(-1) ?? null;
 
@@ -291,6 +317,76 @@ export function AiInvestigationPanel({
                   </span>
                 </div>
               )}
+            </div>
+          )}
+
+          {approvals.length > 0 && (
+            <div className="stack">
+              <p className="ai-subhead" style={{ marginBottom: 0 }}>
+                Proposed resolution actions (human approval gate)
+              </p>
+              <div className="kb-citation-list">
+                {approvals.map((item) => (
+                  <div key={item.id} className="kb-citation-card">
+                    <div className="ai-step-main">
+                      <span className="badge subtle mono">{item.action_type}</span>
+                      <span
+                        className={`badge ${
+                          item.risk_level === "high"
+                            ? "priority-red"
+                            : item.risk_level === "medium"
+                              ? "priority-amber"
+                              : "subtle"
+                        }`}
+                      >
+                        {item.risk_level} risk
+                      </span>
+                      <span
+                        className={`badge ${
+                          item.status === "executed"
+                            ? "sla-met"
+                            : item.status === "rejected" || item.status === "failed"
+                              ? "sla-breached"
+                              : "sla-at_risk"
+                        }`}
+                      >
+                        {humanize(item.status)}
+                      </span>
+                    </div>
+                    <strong className="small">{item.title}</strong>
+                    <p className="small muted">{item.rationale}</p>
+                    {typeof item.payload.body === "string" && (
+                      <p className="small mono">{item.payload.body.slice(0, 260)}</p>
+                    )}
+                    {typeof item.payload.priorityKey === "string" && (
+                      <p className="small mono">Target priority: {item.payload.priorityKey}</p>
+                    )}
+                    {typeof item.payload.teamKey === "string" && (
+                      <p className="small mono">Target team: {item.payload.teamKey}</p>
+                    )}
+                    {item.status === "pending" && (
+                      <div className="ai-panel-actions" style={{ marginTop: 4 }}>
+                        <button
+                          type="button"
+                          className="button small"
+                          disabled={decidingId === item.id}
+                          onClick={() => void handleApprovalDecision(item, "approve")}
+                        >
+                          {decidingId === item.id ? "Applying..." : "Approve & execute"}
+                        </button>
+                        <button
+                          type="button"
+                          className="button secondary small"
+                          disabled={decidingId === item.id}
+                          onClick={() => void handleApprovalDecision(item, "reject")}
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 

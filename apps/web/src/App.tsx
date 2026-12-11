@@ -30,6 +30,8 @@ import { TicketDetailPage } from "./pages/TicketDetailPage.js";
 import { TicketsPage } from "./pages/TicketsPage.js";
 import { UsersPage } from "./pages/UsersPage.js";
 import { KnowledgeBasePage } from "./pages/KnowledgeBasePage.js";
+import { ApprovalCenterPage } from "./pages/ApprovalCenterPage.js";
+import { AiDashboardPage } from "./pages/AiDashboardPage.js";
 
 function TenantLayoutSkeleton({
   collapsed,
@@ -207,6 +209,8 @@ function sectionTitle(pathname: string): string {
   if (pathname.includes("/users")) return "People";
   if (pathname.includes("/email-logs")) return "Email delivery logs";
   if (pathname.includes("/knowledge")) return "Knowledge base";
+  if (pathname.includes("/approvals")) return "Approval center";
+  if (pathname.includes("/ai-dashboard")) return "AI operations";
   if (pathname.includes("/audit")) return "Audit log";
   if (/\/tickets\/[^/]+/.test(pathname)) return "Ticket";
   return "Tickets";
@@ -316,13 +320,19 @@ function TenantLayout() {
         makeItem("overview", "Overview", "overview"),
         makeItem("tickets", "Tickets", "ticket"),
         ...(membership.role !== "employee"
-          ? [makeItem("knowledge", "Knowledge base", "book")]
+          ? [
+              makeItem("knowledge", "Knowledge base", "book"),
+              makeItem("approvals", "Approvals", "check"),
+            ]
           : []),
       ],
     },
     {
       label: "Insights",
       items: [
+        ...(membership.role !== "employee"
+          ? [makeItem("ai-dashboard", "AI operations", "reports")]
+          : []),
         ...(can("reports.view") ? [makeItem("reports", "Reports", "reports")] : []),
         ...(can("audit.view") ? [makeItem("audit", "Audit log", "audit")] : []),
         ...(can("audit.view") || can("config.manage") ? [makeItem("email-logs", "Email logs", "email")] : []),
@@ -620,6 +630,8 @@ export function App() {
           <Route path="audit" element={<AuditLogPage />} />
           <Route path="email-logs" element={<EmailLogsPage />} />
           <Route path="knowledge" element={<KnowledgeBasePage />} />
+          <Route path="approvals" element={<ApprovalCenterPage />} />
+          <Route path="ai-dashboard" element={<AiDashboardPage />} />
         </Route>
         <Route path="*" element={<NotFound />} />
       </Routes>
