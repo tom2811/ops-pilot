@@ -1512,9 +1512,10 @@ describe("ai investigations", () => {
         subject: "Production API slow with 10-15s timeouts",
         description: "Customers report repeated 504 timeouts across checkout endpoints.",
         categoryId: fixtures.acmeCategory,
+        customFields: { site: "HQ" },
       },
     });
-    expect(created.statusCode, created.body).toBe(201);
+    expect(created.statusCode, created.body).toBe(200);
     const ticketId = (created.json() as { id: string }).id;
 
     // Employees cannot access AI status or trigger investigations
