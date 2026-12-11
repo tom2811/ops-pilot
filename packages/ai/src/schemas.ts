@@ -133,3 +133,67 @@ export const incidentSnapshotSchema = z.object({
   taxonomy: tenantTaxonomySchema,
 });
 export type IncidentSnapshot = z.infer<typeof incidentSnapshotSchema>;
+
+export const specialistAgentKeySchema = z.enum([
+  "database_investigation",
+  "infrastructure_investigation",
+  "application_investigation",
+]);
+export type SpecialistAgentKey = z.infer<typeof specialistAgentKeySchema>;
+
+export const planTaskSchema = z.object({
+  taskKey: z.string().min(1).max(80),
+  assignedAgent: specialistAgentKeySchema,
+  title: z.string().min(1).max(200),
+  instructions: z.string().min(1).max(1200),
+  dependsOn: z.array(z.string().min(1).max(80)).max(5).default([]),
+});
+export type PlanTask = z.infer<typeof planTaskSchema>;
+
+export const investigationPlanSchema = z.object({
+  version: z.number().int().positive().default(1),
+  objective: z.string().min(1).max(600),
+  strategy: z.string().min(1).max(1200),
+  revisionReason: z.string().max(600).nullable().default(null),
+  tasks: z.array(planTaskSchema).min(1).max(3),
+});
+export type InvestigationPlan = z.infer<typeof investigationPlanSchema>;
+
+export const specialistFindingSchema = z.object({
+  agentKey: specialistAgentKeySchema,
+  taskKey: z.string().min(1).max(80),
+  planVersion: z.number().int().positive().default(1),
+  status: z.enum(["completed", "failed"]),
+  hypothesis: z.string().min(1).max(1000),
+  findings: z.array(z.string().min(1).max(400)).max(10).default([]),
+  supportingCitations: z.array(z.string().min(1).max(120)).max(10).default([]),
+  confidence: z.number().min(0).max(1),
+  recommendedChecks: z.array(z.string().min(1).max(300)).max(8).default([]),
+  error: z.string().nullable().default(null),
+});
+export type SpecialistFinding = z.infer<typeof specialistFindingSchema>;
+
+export const diagnosisResultSchema = z.object({
+  rootCause: z.string().min(1).max(1200),
+  confidence: z.number().min(0).max(1),
+  impactAssessment: z.string().min(1).max(800),
+  supportingEvidence: z.array(z.string().min(1).max(400)).max(12).default([]),
+  alternativeHypotheses: z.array(z.string().min(1).max(400)).max(6).default([]),
+  recommendedActions: z.array(z.string().min(1).max(400)).max(10).default([]),
+  reasoning: z.string().min(1).max(2000),
+});
+export type DiagnosisResult = z.infer<typeof diagnosisResultSchema>;
+
+export const evaluationVerdictSchema = z.enum(["approved", "revise", "insufficient_evidence"]);
+export type EvaluationVerdict = z.infer<typeof evaluationVerdictSchema>;
+
+export const evaluationResultSchema = z.object({
+  iteration: z.number().int().positive().default(1),
+  verdict: evaluationVerdictSchema,
+  confidence: z.number().min(0).max(1),
+  evidenceSufficiency: z.number().min(0).max(1),
+  issues: z.array(z.string().min(1).max(400)).max(8).default([]),
+  missingChecks: z.array(z.string().min(1).max(300)).max(8).default([]),
+  feedback: z.string().min(1).max(1200),
+});
+export type EvaluationResult = z.infer<typeof evaluationResultSchema>;
