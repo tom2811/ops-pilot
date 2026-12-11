@@ -3,12 +3,18 @@ import type pg from "pg";
 import {
   createLLMProvider,
   runIncidentTriage,
+  runMultiAgentInvestigation,
   type AiRunStatus,
+  type DiagnosisResult,
   type EmbeddingProvider,
+  type EvaluationResult,
   type ExecutionBudget,
   type IncidentSnapshot,
+  type InvestigationPlan,
   type LLMProvider,
   type RunIncidentTriageOutput,
+  type RunMultiAgentOutput,
+  type SpecialistFinding,
   type TriageResult,
 } from "@opspilot/ai";
 import { formatTicketNumber, type Role } from "@opspilot/core";
@@ -79,6 +85,45 @@ export type AiModelUsageRow = {
   output_tokens: number;
   latency_ms: number;
   estimated_cost_usd: string;
+  created_at: Date;
+};
+
+export type AiPlanRow = {
+  id: string;
+  run_id: string;
+  version: number;
+  objective: string;
+  strategy: string;
+  revision_reason: string | null;
+  status: string;
+  created_at: Date;
+};
+
+export type AiPlanTaskRow = {
+  id: string;
+  plan_id: string;
+  run_id: string;
+  task_key: string;
+  assigned_agent: string;
+  title: string;
+  instructions: string;
+  depends_on: string[];
+  status: string;
+  output: SpecialistFinding | null;
+  error: string | null;
+  created_at: Date;
+};
+
+export type AiEvaluationRow = {
+  id: string;
+  run_id: string;
+  iteration: number;
+  verdict: string;
+  confidence: string;
+  evidence_sufficiency: string;
+  issues: string[];
+  missing_checks: string[];
+  feedback: string;
   created_at: Date;
 };
 
@@ -278,13 +323,20 @@ async function checkAiRateLimits(
   }
 }
 
+type PersistableOutcome = RunIncidentTriageOutput & {
+  plans?: InvestigationPlan[];
+  specialistFindings?: SpecialistFinding[];
+  diagnosis?: DiagnosisResult | null;
+  evaluations?: EvaluationResult[];
+};
+
 async function persistRunOutcome(
   tenantId: string,
   userId: string,
   runId: string,
   ticketId: string,
   correlationId: string,
-  outcome: RunIncidentTriageOutput,
+  outcome: PersistableOutcome,
 ): Promise<void> {
   await withTenant(tenantId, userId, async (client) => {
     const stepIdByNode = new Map<string, string>();
@@ -360,11 +412,82 @@ async function persistRunOutcome(
       );
     }
 
+    const plans = outcome.plans ?? [];
+    const findings = outcome.specialistFindings ?? [];
+    for (let pIdx = 0; pIdx < plans.length; pIdx += 1) {
+      const plan = plans[pIdx]!;
+      const isLast = pIdx === plans.length - 1;
+      const planStatus = !isLast
+        ? "revised"
+        : outcome.status === "completed"
+          ? "completed"
+          : "failed";
+      const insertedPlan = await client.query<{ id: string }>(
+        `insert into ai.ai_plans
+          (tenant_id, run_id, version, objective, strategy, revision_reason, status)
+         values ($1, $2, $3, $4, $5, $6, $7)
+         on conflict (tenant_id, run_id, version) do update set status = excluded.status, updated_at = now()
+         returning id`,
+        [tenantId, runId, plan.version, plan.objective, plan.strategy, plan.revisionReason, planStatus],
+      );
+      const planId = insertedPlan.rows[0]!.id;
+
+      for (const task of plan.tasks) {
+        const finding = findings.find(
+          (f) => f.planVersion === plan.version && f.taskKey === task.taskKey,
+        );
+        const taskStatus = finding ? finding.status : "skipped";
+        await client.query(
+          `insert into ai.ai_plan_tasks
+            (tenant_id, plan_id, run_id, task_key, assigned_agent, title, instructions, depends_on, status, output, error, completed_at)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now())
+           on conflict (tenant_id, plan_id, task_key) do nothing`,
+          [
+            tenantId,
+            planId,
+            runId,
+            task.taskKey,
+            task.assignedAgent,
+            task.title,
+            task.instructions,
+            JSON.stringify(task.dependsOn),
+            taskStatus,
+            finding ? JSON.stringify(finding) : null,
+            finding?.error ?? null,
+          ],
+        );
+      }
+    }
+
+    for (const evaluation of outcome.evaluations ?? []) {
+      await client.query(
+        `insert into ai.ai_evaluations
+          (tenant_id, run_id, iteration, verdict, confidence, evidence_sufficiency, issues, missing_checks, feedback)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         on conflict (tenant_id, run_id, iteration) do nothing`,
+        [
+          tenantId,
+          runId,
+          evaluation.iteration,
+          evaluation.verdict,
+          evaluation.confidence,
+          evaluation.evidenceSufficiency,
+          JSON.stringify(evaluation.issues),
+          JSON.stringify(evaluation.missingChecks),
+          evaluation.feedback,
+        ],
+      );
+    }
+
     const finalOutput = outcome.triage
       ? {
           triage: outcome.triage,
           evidence: outcome.evidence,
           retrieved_knowledge: outcome.retrievedKnowledge,
+          plans,
+          specialist_findings: findings,
+          diagnosis: outcome.diagnosis ?? null,
+          evaluations: outcome.evaluations ?? [],
         }
       : null;
 
@@ -420,6 +543,7 @@ export async function startTicketInvestigation(input: {
   role: Role;
   correlationId: string;
   idempotencyKey?: string;
+  mode?: "full" | "triage";
   providerOverride?: LLMProvider;
   embeddingProviderOverride?: EmbeddingProvider;
   onBackgroundError?: (error: unknown) => void;
@@ -480,33 +604,45 @@ export async function startTicketInvestigation(input: {
 
   if (!deduped) {
     const embeddingProvider = resolveEmbeddingProvider(input.embeddingProviderOverride);
+    const mode = input.mode ?? "full";
     void (async () => {
       try {
-        const outcome = await runIncidentTriage(
-          {
-            runId: run.id,
-            tenantId: input.tenantId,
-            tenantSlug: input.tenantSlug,
-            ticketId: input.ticketId,
-            correlationId: input.correlationId,
-          },
-          {
-            provider,
-            fetchIncidentSnapshot: ({ tenantId, ticketId }) =>
-              withTenant(tenantId, input.userId, (client) =>
-                fetchIncidentSnapshotForTicket(client, tenantId, ticketId),
-              ),
-            searchKnowledgeBase: ({ tenantId, query, topK }) =>
-              withTenant(tenantId, input.userId, (client) =>
-                hybridSearchKnowledge(client, {
-                  tenantId,
-                  query,
-                  topK,
-                  embeddingProvider,
-                }),
-              ),
-          },
-        );
+        const deps = {
+          provider,
+          fetchIncidentSnapshot: ({ tenantId, ticketId }: { tenantId: string; ticketId: string }) =>
+            withTenant(tenantId, input.userId, (client) =>
+              fetchIncidentSnapshotForTicket(client, tenantId, ticketId),
+            ),
+          searchKnowledgeBase: ({
+            tenantId,
+            query,
+            topK,
+          }: {
+            tenantId: string;
+            query: string;
+            topK: number;
+          }) =>
+            withTenant(tenantId, input.userId, (client) =>
+              hybridSearchKnowledge(client, {
+                tenantId,
+                query,
+                topK,
+                embeddingProvider,
+              }),
+            ),
+        };
+        const runInput = {
+          runId: run.id,
+          tenantId: input.tenantId,
+          tenantSlug: input.tenantSlug,
+          ticketId: input.ticketId,
+          correlationId: input.correlationId,
+        };
+        const outcome: PersistableOutcome =
+          mode === "triage"
+            ? await runIncidentTriage(runInput, deps)
+            : ((await runMultiAgentInvestigation(runInput, deps)) satisfies RunMultiAgentOutput);
+
         await persistRunOutcome(
           input.tenantId,
           input.userId,
@@ -557,8 +693,11 @@ export async function getAiRunDetail(
   steps: AiRunStepRow[];
   tool_executions: AiToolExecutionRow[];
   model_usage: AiModelUsageRow[];
+  plans: AiPlanRow[];
+  plan_tasks: AiPlanTaskRow[];
+  evaluations: AiEvaluationRow[];
 }> {
-  const [runRes, stepsRes, toolsRes, usageRes] = await Promise.all([
+  const [runRes, stepsRes, toolsRes, usageRes, plansRes, tasksRes, evalsRes] = await Promise.all([
     client.query<AiRunRow>(`select * from ai.ai_runs where tenant_id = $1 and id = $2`, [
       tenantId,
       runId,
@@ -575,6 +714,18 @@ export async function getAiRunDetail(
       `select * from ai.ai_model_usage where tenant_id = $1 and run_id = $2 order by created_at asc`,
       [tenantId, runId],
     ),
+    client.query<AiPlanRow>(
+      `select * from ai.ai_plans where tenant_id = $1 and run_id = $2 order by version asc`,
+      [tenantId, runId],
+    ),
+    client.query<AiPlanTaskRow>(
+      `select * from ai.ai_plan_tasks where tenant_id = $1 and run_id = $2 order by created_at asc`,
+      [tenantId, runId],
+    ),
+    client.query<AiEvaluationRow>(
+      `select * from ai.ai_evaluations where tenant_id = $1 and run_id = $2 order by iteration asc`,
+      [tenantId, runId],
+    ),
   ]);
 
   const run = runRes.rows[0];
@@ -585,5 +736,8 @@ export async function getAiRunDetail(
     steps: stepsRes.rows,
     tool_executions: toolsRes.rows,
     model_usage: usageRes.rows,
+    plans: plansRes.rows,
+    plan_tasks: tasksRes.rows,
+    evaluations: evalsRes.rows,
   };
 }

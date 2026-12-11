@@ -17,6 +17,7 @@ const runParams = z.object({ tenantSlug: z.string().min(1), runId: z.string().uu
 const startBody = z
   .object({
     idempotencyKey: z.string().trim().min(1).max(200).optional(),
+    mode: z.enum(["full", "triage"]).optional(),
   })
   .optional();
 
@@ -66,6 +67,7 @@ export async function aiRoutes(
       role,
       correlationId: req.correlationId,
       idempotencyKey: body?.idempotencyKey,
+      mode: body?.mode,
       providerOverride: options.aiProvider,
       embeddingProviderOverride: options.embeddingProvider,
       onBackgroundError: (err) => {

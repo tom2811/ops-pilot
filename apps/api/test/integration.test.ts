@@ -132,7 +132,113 @@ beforeAll(async () => {
     aiProvider: {
       providerName: "ollama",
       model: "test-triage-model",
-      async complete() {
+      async complete(req) {
+        const sys = req.messages[0]?.content ?? "";
+        if (sys.includes("Planning Agent")) {
+          return {
+            text: JSON.stringify({
+              objective: "Investigate DB pool saturation and checkout API timeouts.",
+              strategy: "Run database and application specialists in parallel.",
+              revisionReason: null,
+              tasks: [
+                {
+                  taskKey: "t_db",
+                  assignedAgent: "database_investigation",
+                  title: "Inspect DB connection pool signals",
+                  instructions: "Compare ticket timeout window with KB-1 pool guidance.",
+                  dependsOn: [],
+                },
+                {
+                  taskKey: "t_app",
+                  assignedAgent: "application_investigation",
+                  title: "Inspect checkout API request lifecycle",
+                  instructions: "Identify client release or upstream retry causes.",
+                  dependsOn: [],
+                },
+              ],
+            }),
+            inputTokens: 180,
+            outputTokens: 95,
+            latencyMs: 30,
+            provider: "ollama",
+            model: "test-triage-model",
+            estimatedCostUsd: 0,
+          };
+        }
+        if (sys.includes("Database Investigation Agent")) {
+          return {
+            text: JSON.stringify({
+              hypothesis: "PostgreSQL pool saturation caused by long-running checkout transactions.",
+              findings: ["Matches KB-1 idle-in-transaction lock signature"],
+              supportingCitations: ["KB-1", "ticket"],
+              confidence: 0.9,
+              recommendedChecks: ["Inspect pg_stat_activity for idle-in-transaction > 5m"],
+            }),
+            inputTokens: 160,
+            outputTokens: 80,
+            latencyMs: 25,
+            provider: "ollama",
+            model: "test-triage-model",
+            estimatedCostUsd: 0,
+          };
+        }
+        if (sys.includes("Application Investigation Agent")) {
+          return {
+            text: JSON.stringify({
+              hypothesis: "Checkout API leaks pooled DB clients during downstream timeout retries.",
+              findings: ["504 errors align with 10-15s pool acquisition timeout"],
+              supportingCitations: ["ticket"],
+              confidence: 0.84,
+              recommendedChecks: ["Verify client.release() in finally blocks"],
+            }),
+            inputTokens: 150,
+            outputTokens: 75,
+            latencyMs: 24,
+            provider: "ollama",
+            model: "test-triage-model",
+            estimatedCostUsd: 0,
+          };
+        }
+        if (sys.includes("Root-Cause Diagnosis Agent")) {
+          return {
+            text: JSON.stringify({
+              rootCause: "PostgreSQL connection pool exhaustion triggered by leaked checkout transactions.",
+              confidence: 0.9,
+              impactAssessment: "Checkout requests stall 10-15s and return HTTP 504.",
+              supportingEvidence: ["KB-1: Production API Latency Runbook", "ticket: 504 checkout timeouts"],
+              alternativeHypotheses: ["Upstream payment provider latency holding DB transactions open"],
+              recommendedActions: [
+                "Terminate idle-in-transaction sessions older than 5 minutes per KB-1",
+                "Audit checkout API transaction boundaries",
+              ],
+              reasoning: "Database and application specialist evidence converges with KB-1.",
+            }),
+            inputTokens: 210,
+            outputTokens: 120,
+            latencyMs: 35,
+            provider: "ollama",
+            model: "test-triage-model",
+            estimatedCostUsd: 0,
+          };
+        }
+        if (sys.includes("Evaluation / Critic Agent")) {
+          return {
+            text: JSON.stringify({
+              verdict: "approved",
+              confidence: 0.9,
+              evidenceSufficiency: 0.88,
+              issues: [],
+              missingChecks: [],
+              feedback: "Root cause is well-supported by specialist findings and KB-1.",
+            }),
+            inputTokens: 140,
+            outputTokens: 65,
+            latencyMs: 20,
+            provider: "ollama",
+            model: "test-triage-model",
+            estimatedCostUsd: 0,
+          };
+        }
         return {
           text: JSON.stringify({
             categoryKey: "network",
@@ -1575,19 +1681,25 @@ describe("ai investigations", () => {
     expect(dedupeRes.statusCode).toBe(200);
     expect((dedupeRes.json() as { run: { id: string }; deduped: boolean }).deduped).toBe(true);
 
-    // Poll until background LangGraph triage + RAG completes
+    // Poll until background multi-agent LangGraph investigation completes
     let detailBody: {
       run: {
         status: string;
         triage_output: { severity: string; confidence: number } | null;
-        final_output: { retrieved_knowledge?: Array<{ citationKey: string; documentTitle: string }> } | null;
+        final_output: {
+          retrieved_knowledge?: Array<{ citationKey: string; documentTitle: string }>;
+          diagnosis?: { rootCause: string; confidence: number } | null;
+        } | null;
       };
       steps: Array<{ node_name: string }>;
       tool_executions: Array<{ tool_name: string }>;
       model_usage: Array<{ input_tokens: number; output_tokens: number }>;
+      plans: Array<{ version: number; status: string }>;
+      plan_tasks: Array<{ assigned_agent: string; status: string }>;
+      evaluations: Array<{ verdict: string; iteration: number }>;
     } | null = null;
 
-    for (let attempt = 0; attempt < 20; attempt += 1) {
+    for (let attempt = 0; attempt < 30; attempt += 1) {
       const detailRes = await inject(agentCookie, {
         method: "GET",
         url: `/api/t/acme/ai/runs/${runId}`,
@@ -1606,15 +1718,28 @@ describe("ai investigations", () => {
       "fetch_incident_context",
       "triage_incident",
       "retrieve_knowledge",
+      "plan_investigation",
+      "specialist_database_investigation",
+      "specialist_application_investigation",
+      "synthesize_diagnosis",
+      "evaluate_diagnosis",
       "finalize_investigation",
     ]);
     expect(detailBody?.tool_executions.map((t) => t.tool_name)).toEqual([
       "fetch_ticket_context",
       "search_knowledge_base",
     ]);
-    expect(detailBody?.run.final_output?.retrieved_knowledge?.length).toBeGreaterThan(0);
     expect(detailBody?.run.final_output?.retrieved_knowledge?.[0]?.citationKey).toBe("KB-1");
-    expect(detailBody?.model_usage[0]?.input_tokens).toBe(320);
+    expect(detailBody?.run.final_output?.diagnosis?.rootCause).toContain(
+      "PostgreSQL connection pool exhaustion",
+    );
+    expect(detailBody?.plans).toHaveLength(1);
+    expect(detailBody?.plans[0]?.status).toBe("completed");
+    expect(detailBody?.plan_tasks).toHaveLength(2);
+    expect(detailBody?.plan_tasks.every((t) => t.status === "completed")).toBe(true);
+    expect(detailBody?.evaluations).toHaveLength(1);
+    expect(detailBody?.evaluations[0]?.verdict).toBe("approved");
+    expect(detailBody?.model_usage.length).toBeGreaterThanOrEqual(6);
 
     // Cross-tenant RLS blocks Globex from inspecting Acme's AI run
     const crossTenant = await inject(globexAdminCookie, {
