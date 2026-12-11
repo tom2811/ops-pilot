@@ -7,6 +7,7 @@ import {
   TRIAGE_PROMPT_VERSION,
 } from "../agents/triage.js";
 import type { LLMProvider } from "../llm/provider.js";
+import { buildKnowledgeQueryFromTriage, type RetrievedChunk } from "../rag/retrieval.js";
 import {
   executionBudgetSchema,
   incidentSnapshotSchema,
@@ -21,6 +22,8 @@ import {
   type ToolExecutionRecord,
   type TriageResult,
 } from "../schemas.js";
+
+const KNOWLEDGE_AGENT_KEY = "knowledge_retrieval";
 
 const InvestigationAnnotation = Annotation.Root({
   runId: Annotation<string>(),
@@ -40,6 +43,10 @@ const InvestigationAnnotation = Annotation.Root({
   triage: Annotation<TriageResult | null>({
     reducer: (_left, right) => right,
     default: () => null,
+  }),
+  retrievedKnowledge: Annotation<RetrievedChunk[]>({
+    reducer: (_left, right) => right,
+    default: () => [],
   }),
   evidence: Annotation<EvidenceItem[]>({
     reducer: (left, right) => left.concat(right),
@@ -87,6 +94,11 @@ export type TriageGraphDependencies = {
     tenantId: string;
     ticketId: string;
   }) => Promise<IncidentSnapshot>;
+  searchKnowledgeBase?: (input: {
+    tenantId: string;
+    query: string;
+    topK: number;
+  }) => Promise<RetrievedChunk[]>;
   onStep?: (step: StepRecord) => Promise<void> | void;
 };
 
@@ -103,6 +115,7 @@ export type RunIncidentTriageOutput = {
   status: AiRunStatus;
   currentNode: string;
   triage: TriageResult | null;
+  retrievedKnowledge: RetrievedChunk[];
   evidence: EvidenceItem[];
   budget: ExecutionBudget;
   steps: StepRecord[];
@@ -449,6 +462,108 @@ function buildTriageGraph(deps: TriageGraphDependencies) {
     }
   };
 
+  const retrieveKnowledge = async (
+    state: InvestigationGraphState,
+  ): Promise<Partial<InvestigationGraphState>> => {
+    const started = Date.now();
+    const stepIndex = state.steps.length;
+    const nextBudget: ExecutionBudget = {
+      ...state.budget,
+      stepsUsed: state.budget.stepsUsed + 1,
+    };
+
+    if (!deps.searchKnowledgeBase || !state.incident) {
+      return {
+        currentNode: "retrieve_knowledge",
+        budget: nextBudget,
+      };
+    }
+
+    const query = buildKnowledgeQueryFromTriage(state.incident, state.triage);
+    const requestPayload = { tenantId: state.tenantId, query, topK: 5 };
+    const requestHash = hashPayload(requestPayload);
+
+    try {
+      const chunks = await deps.searchKnowledgeBase(requestPayload);
+      const durationMs = Date.now() - started;
+
+      const evidence: EvidenceItem[] = chunks.map((chunk) => ({
+        sourceType: "rag_doc",
+        sourceId: chunk.documentId,
+        excerpt: `[${chunk.citationKey}] ${chunk.documentTitle}${chunk.sectionTitle ? ` - ${chunk.sectionTitle}` : ""}: ${chunk.content.slice(0, 320)}`,
+        relevanceNote: `Hybrid RAG match (score ${chunk.fusedScore.toFixed(4)}, ${chunk.sourceType}, v${chunk.documentVersion})`,
+        collectedBy: KNOWLEDGE_AGENT_KEY,
+      }));
+
+      const toolExecution: ToolExecutionRecord = {
+        toolName: "search_knowledge_base",
+        requestHash,
+        status: "completed",
+        latencyMs: durationMs,
+        outputSummary: {
+          query,
+          hitCount: chunks.length,
+          citations: chunks.map((c) => `${c.citationKey}: ${c.documentTitle}`),
+        },
+        error: null,
+      };
+
+      const step: StepRecord = {
+        stepIndex,
+        agentKey: KNOWLEDGE_AGENT_KEY,
+        nodeName: "retrieve_knowledge",
+        status: "completed",
+        inputSummary: { query, topK: 5 },
+        outputPayload: toolExecution.outputSummary,
+        durationMs,
+        inputTokens: 0,
+        outputTokens: 0,
+        error: null,
+      };
+      await deps.onStep?.(step);
+
+      return {
+        currentNode: "retrieve_knowledge",
+        retrievedKnowledge: chunks,
+        evidence,
+        budget: nextBudget,
+        toolExecutions: [toolExecution],
+        steps: [step],
+      };
+    } catch (caught) {
+      const durationMs = Date.now() - started;
+      const message = caught instanceof Error ? caught.message : String(caught);
+      const toolExecution: ToolExecutionRecord = {
+        toolName: "search_knowledge_base",
+        requestHash,
+        status: "failed",
+        latencyMs: durationMs,
+        outputSummary: null,
+        error: message,
+      };
+      const step: StepRecord = {
+        stepIndex,
+        agentKey: KNOWLEDGE_AGENT_KEY,
+        nodeName: "retrieve_knowledge",
+        status: "failed",
+        inputSummary: { query, topK: 5 },
+        outputPayload: null,
+        durationMs,
+        inputTokens: 0,
+        outputTokens: 0,
+        error: message,
+      };
+      await deps.onStep?.(step);
+      return {
+        currentNode: "retrieve_knowledge",
+        retrievedKnowledge: [],
+        budget: nextBudget,
+        toolExecutions: [toolExecution],
+        steps: [step],
+      };
+    }
+  };
+
   const finalizeInvestigation = async (
     state: InvestigationGraphState,
   ): Promise<Partial<InvestigationGraphState>> => {
@@ -464,6 +579,7 @@ function buildTriageGraph(deps: TriageGraphDependencies) {
             severity: state.triage.severity,
             recommendedNextAgents: state.triage.recommendedNextAgents,
             evidenceCount: state.evidence.length,
+            knowledgeHits: state.retrievedKnowledge.length,
           }
         : null,
       durationMs: Date.now() - started,
@@ -502,7 +618,7 @@ function buildTriageGraph(deps: TriageGraphDependencies) {
       return "handle_failure";
     }
     if (state.triage) {
-      return "finalize_investigation";
+      return deps.searchKnowledgeBase ? "retrieve_knowledge" : "finalize_investigation";
     }
     if (state.repairError) {
       return "triage_incident";
@@ -513,6 +629,7 @@ function buildTriageGraph(deps: TriageGraphDependencies) {
   return new StateGraph(InvestigationAnnotation)
     .addNode("fetch_incident_context", fetchIncidentContext)
     .addNode("triage_incident", triageIncident)
+    .addNode("retrieve_knowledge", retrieveKnowledge)
     .addNode("finalize_investigation", finalizeInvestigation)
     .addNode("handle_failure", handleFailure)
     .addEdge(START, "fetch_incident_context")
@@ -522,9 +639,11 @@ function buildTriageGraph(deps: TriageGraphDependencies) {
     })
     .addConditionalEdges("triage_incident", routeAfterTriage, {
       triage_incident: "triage_incident",
+      retrieve_knowledge: "retrieve_knowledge",
       finalize_investigation: "finalize_investigation",
       handle_failure: "handle_failure",
     })
+    .addEdge("retrieve_knowledge", "finalize_investigation")
     .addEdge("finalize_investigation", END)
     .addEdge("handle_failure", END)
     .compile();
@@ -551,6 +670,7 @@ export async function runIncidentTriage(
     status: finalState.status,
     currentNode: finalState.currentNode,
     triage: finalState.triage,
+    retrievedKnowledge: finalState.retrievedKnowledge,
     evidence: finalState.evidence,
     budget: finalState.budget,
     steps: finalState.steps,
