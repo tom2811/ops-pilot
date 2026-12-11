@@ -51,6 +51,7 @@ export function AiInvestigationPanel({
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showTimeline, setShowTimeline] = useState(true);
+  const [showA2A, setShowA2A] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -123,6 +124,9 @@ export function AiInvestigationPanel({
         plans: [],
         plan_tasks: [],
         evaluations: [],
+        a2a_tasks: [],
+        a2a_messages: [],
+        run_memories: [],
       });
     } catch (caught) {
       setError(errorMessage(caught));
@@ -135,10 +139,13 @@ export function AiInvestigationPanel({
   const isRunning = activeRun?.status === "queued" || activeRun?.status === "running";
   const triage = activeRun?.triage_output ?? null;
   const citations = activeRun?.final_output?.retrieved_knowledge ?? [];
+  const recalledMemories = activeRun?.final_output?.retrieved_memories ?? [];
   const diagnosis = activeRun?.final_output?.diagnosis ?? null;
   const plans = detail?.plans ?? [];
   const planTasks = detail?.plan_tasks ?? [];
   const evaluations = detail?.evaluations ?? [];
+  const a2aMessages = detail?.a2a_messages ?? [];
+  const runMemories = detail?.run_memories ?? [];
   const latestEvaluation = evaluations.at(-1) ?? null;
   const latestPlan = plans.at(-1) ?? null;
 
@@ -427,6 +434,80 @@ export function AiInvestigationPanel({
                       </div>
                     ))}
                   </div>
+                </div>
+              )}
+
+              {(recalledMemories.length > 0 || runMemories.length > 0) && (
+                <div>
+                  <p className="ai-subhead">Operational memory (MRP)</p>
+                  <div className="kb-citation-list">
+                    {recalledMemories.map((mem) => (
+                      <div key={`recalled-${mem.id}`} className="kb-citation-card">
+                        <div className="ai-step-main">
+                          <span className="badge subtle mono">
+                            Recalled {humanize(mem.layer)}
+                          </span>
+                          <strong>{mem.title}</strong>
+                          <span className="muted small mono">
+                            {Math.round(mem.confidence * 100)}%
+                          </span>
+                        </div>
+                        <p className="small muted">{mem.summary.slice(0, 280)}</p>
+                      </div>
+                    ))}
+                    {runMemories.map((mem) => (
+                      <div key={`written-${mem.id}`} className="kb-citation-card">
+                        <div className="ai-step-main">
+                          <span className="badge sla-met mono">
+                            Saved {humanize(mem.memory_layer)}
+                          </span>
+                          <strong>{mem.title}</strong>
+                          <span className="muted small mono">
+                            {Math.round(Number(mem.confidence) * 100)}%
+                          </span>
+                        </div>
+                        <p className="small muted">{mem.summary.slice(0, 280)}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {a2aMessages.length > 0 && (
+            <div className="ai-timeline-section">
+              <button
+                type="button"
+                className="button ghost small"
+                onClick={() => setShowA2A((prev) => !prev)}
+              >
+                {showA2A ? "Hide A2A message trace" : "Show A2A message trace"} (
+                {a2aMessages.length} signed messages)
+              </button>
+
+              {showA2A && (
+                <div className="ai-step-list">
+                  {a2aMessages.map((msg) => (
+                    <div key={msg.id} className="ai-step-row">
+                      <div className="ai-step-main">
+                        <span className="badge subtle mono">{msg.message_type}</span>
+                        <span className="mono small">
+                          {msg.sender_agent} -&gt; {msg.recipient_agent}
+                        </span>
+                        {msg.result_status && (
+                          <span
+                            className={`badge ${msg.result_status === "failed" || msg.result_status === "timed_out" ? "sla-breached" : "sla-met"}`}
+                          >
+                            {msg.result_status}
+                          </span>
+                        )}
+                      </div>
+                      <div className="ai-step-meta muted small mono">
+                        <span>HMAC: {msg.auth_signature.slice(0, 12)}...</span>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>

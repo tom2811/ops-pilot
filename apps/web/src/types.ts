@@ -532,6 +532,51 @@ export type AiEvaluation = {
   created_at: string;
 };
 
+export type AiRecalledMemory = {
+  id: string;
+  layer: "working" | "episodic" | "semantic";
+  memoryKey?: string | null;
+  title: string;
+  summary: string;
+  tags?: string[];
+  confidence: number;
+  sourceAgent?: string | null;
+};
+
+export type AiMemoryRow = {
+  id: string;
+  memory_layer: "working" | "episodic" | "semantic";
+  title: string;
+  summary: string;
+  tags: string[];
+  confidence: string | number;
+  source_agent: string | null;
+  created_at: string;
+};
+
+export type AiA2ATask = {
+  id: string;
+  correlation_id: string;
+  task_type: string;
+  sender_agent: string;
+  recipient_agent: string;
+  status: string;
+  deadline_at: string | null;
+  created_at: string;
+};
+
+export type AiA2AMessage = {
+  id: string;
+  task_id: string | null;
+  correlation_id: string;
+  message_type: string;
+  sender_agent: string;
+  recipient_agent: string;
+  result_status: string | null;
+  auth_signature: string;
+  created_at: string;
+};
+
 export type AiRun = {
   id: string;
   ticket_id: string;
@@ -542,6 +587,7 @@ export type AiRun = {
   final_output?: {
     triage?: AiTriageOutput;
     retrieved_knowledge?: AiKnowledgeCitation[];
+    retrieved_memories?: AiRecalledMemory[];
     specialist_findings?: AiSpecialistFinding[];
     diagnosis?: AiDiagnosisOutput | null;
   } | null;
@@ -601,4 +647,7 @@ export type AiRunDetail = {
   plans?: AiPlan[];
   plan_tasks?: AiPlanTask[];
   evaluations?: AiEvaluation[];
+  a2a_tasks?: AiA2ATask[];
+  a2a_messages?: AiA2AMessage[];
+  run_memories?: AiMemoryRow[];
 };
