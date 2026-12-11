@@ -413,3 +413,86 @@ export type FeedbackInfo = {
   rating: number | null;
   comment: string | null;
 };
+
+export type AiStatus = {
+  enabled: boolean;
+  provider: string;
+  model: string;
+  max_runs_per_hour: number;
+  daily_token_cap: number;
+};
+
+export type AiTriageOutput = {
+  categoryKey: string;
+  severity: "low" | "medium" | "high" | "critical";
+  prioritySuggestion: string;
+  confidence: number;
+  summary: string;
+  affectedComponents: string[];
+  symptoms: string[];
+  missingInformation: string[];
+  recommendedNextAgents: string[];
+  reasoning: string;
+};
+
+export type AiRun = {
+  id: string;
+  ticket_id: string;
+  trigger_source: "manual" | "outbox";
+  status: "queued" | "running" | "awaiting_approval" | "completed" | "failed" | "budget_exceeded";
+  current_node: string | null;
+  triage_output: AiTriageOutput | null;
+  budget: {
+    maxSteps?: number;
+    stepsUsed?: number;
+    maxTokens?: number;
+    tokensUsed?: number;
+    revisionsUsed?: number;
+  };
+  error: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  created_at: string;
+};
+
+export type AiRunStep = {
+  id: string;
+  step_index: number;
+  agent_key: string;
+  node_name: string;
+  status: "running" | "completed" | "failed" | "skipped";
+  duration_ms: number;
+  input_tokens: number;
+  output_tokens: number;
+  output_payload: Record<string, unknown> | null;
+  error: string | null;
+  created_at: string;
+};
+
+export type AiToolExecution = {
+  id: string;
+  tool_name: string;
+  status: string;
+  latency_ms: number;
+  output_summary: Record<string, unknown> | null;
+  error: string | null;
+};
+
+export type AiModelUsage = {
+  id: string;
+  agent_key: string;
+  provider: string;
+  model: string;
+  prompt_version: string;
+  input_tokens: number;
+  output_tokens: number;
+  latency_ms: number;
+  estimated_cost_usd: string;
+};
+
+export type AiRunDetail = {
+  run: AiRun;
+  steps: AiRunStep[];
+  tool_executions: AiToolExecution[];
+  model_usage: AiModelUsage[];
+};

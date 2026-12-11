@@ -6,6 +6,7 @@ import { useAuth } from "../auth.js";
 import { DetailSkeleton, EmptyState, ErrorAlert, PriorityBadge, SlaBadge, StatusBadge } from "../components.js";
 import { Select, useConfirm, useToast } from "../ui.js";
 import type { Config, CustomField, TicketDetail, TicketLink, TicketLinkType } from "../types.js";
+import { AiInvestigationPanel } from "../components/AiInvestigationPanel.js";
 import { CustomFieldInput } from "./TicketsPage.js";
 
 function linkTypeLabel(type: TicketLinkType): string {
@@ -809,6 +810,10 @@ export function TicketDetailPage() {
               </div>
             )}
           </section>
+
+          {role !== "employee" && (
+            <AiInvestigationPanel tenantSlug={tenantSlug} ticketId={detail.id} />
+          )}
 
           <section className="card">
             <div className="section-heading">
