@@ -115,6 +115,19 @@ beforeAll(async () => {
 
   const { buildApp } = await import("../src/app.js");
   slaDomain = await import("../src/domain/sla.js");
+  const mockEmbed = (text: string): number[] => {
+    const vec = new Array<number>(768).fill(0);
+    for (const token of text.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length >= 2)) {
+      let hash = 0;
+      for (let i = 0; i < token.length; i += 1) {
+        hash = (hash * 31 + token.charCodeAt(i)) >>> 0;
+      }
+      const idx = hash % 768;
+      vec[idx] = (vec[idx] ?? 0) + 1;
+    }
+    const norm = Math.hypot(...vec) || 1;
+    return vec.map((v) => v / norm);
+  };
   app = await buildApp({
     aiProvider: {
       providerName: "ollama",
@@ -126,11 +139,11 @@ beforeAll(async () => {
             severity: "high",
             prioritySuggestion: "high",
             confidence: 0.88,
-            summary: "Elevated latency linked to network routing instability.",
-            affectedComponents: ["Edge Router", "API Gateway"],
-            symptoms: ["10-15s request latency", "Intermittent timeouts"],
+            summary: "Elevated latency linked to PostgreSQL connection pool saturation.",
+            affectedComponents: ["checkout-api", "postgresql"],
+            symptoms: ["10-15s request latency", "504 timeouts", "pg pool exhausted"],
             missingInformation: ["Affected POP region"],
-            recommendedNextAgents: ["infrastructure_investigation", "diagnosis"],
+            recommendedNextAgents: ["knowledge_retrieval", "database_investigation"],
             reasoning: "Ticket description indicates sustained production timeouts.",
           }),
           inputTokens: 320,
@@ -140,6 +153,14 @@ beforeAll(async () => {
           model: "test-triage-model",
           estimatedCostUsd: 0,
         };
+      },
+    },
+    embeddingProvider: {
+      providerName: "ollama",
+      model: "test-embed-model",
+      dimensions: 768,
+      async embed({ texts }) {
+        return texts.map(mockEmbed);
       },
     },
   });
@@ -1554,9 +1575,13 @@ describe("ai investigations", () => {
     expect(dedupeRes.statusCode).toBe(200);
     expect((dedupeRes.json() as { run: { id: string }; deduped: boolean }).deduped).toBe(true);
 
-    // Poll until background LangGraph triage completes
+    // Poll until background LangGraph triage + RAG completes
     let detailBody: {
-      run: { status: string; triage_output: { severity: string; confidence: number } | null };
+      run: {
+        status: string;
+        triage_output: { severity: string; confidence: number } | null;
+        final_output: { retrieved_knowledge?: Array<{ citationKey: string; documentTitle: string }> } | null;
+      };
       steps: Array<{ node_name: string }>;
       tool_executions: Array<{ tool_name: string }>;
       model_usage: Array<{ input_tokens: number; output_tokens: number }>;
@@ -1580,9 +1605,15 @@ describe("ai investigations", () => {
     expect(detailBody?.steps.map((s) => s.node_name)).toEqual([
       "fetch_incident_context",
       "triage_incident",
+      "retrieve_knowledge",
       "finalize_investigation",
     ]);
-    expect(detailBody?.tool_executions[0]?.tool_name).toBe("fetch_ticket_context");
+    expect(detailBody?.tool_executions.map((t) => t.tool_name)).toEqual([
+      "fetch_ticket_context",
+      "search_knowledge_base",
+    ]);
+    expect(detailBody?.run.final_output?.retrieved_knowledge?.length).toBeGreaterThan(0);
+    expect(detailBody?.run.final_output?.retrieved_knowledge?.[0]?.citationKey).toBe("KB-1");
     expect(detailBody?.model_usage[0]?.input_tokens).toBe(320);
 
     // Cross-tenant RLS blocks Globex from inspecting Acme's AI run
@@ -1591,5 +1622,136 @@ describe("ai investigations", () => {
       url: `/api/t/globex/ai/runs/${runId}`,
     });
     expect(crossTenant.statusCode).toBe(404);
+  });
+});
+
+describe("rag knowledge base", () => {
+  it("ingests versioned runbooks with pgvector embeddings, enforces RBAC, and isolates tenants via RLS", async () => {
+    const employeeCookie = await login("employee@acme.test");
+    const agentCookie = await login("agent@acme.test");
+    const adminCookie = await login("admin@acme.test");
+    const globexAdminCookie = await login("admin@globex.test");
+
+    // Employee blocked from KB endpoints
+    expect((await inject(employeeCookie, { method: "GET", url: "/api/t/acme/ai/documents" })).statusCode).toBe(403);
+    expect(
+      (
+        await inject(employeeCookie, {
+          method: "POST",
+          url: "/api/t/acme/ai/search",
+          payload: { query: "postgres pool" },
+        })
+      ).statusCode,
+    ).toBe(403);
+
+    // Agent can list/search but cannot upload or delete
+    const listRes = await inject(agentCookie, { method: "GET", url: "/api/t/acme/ai/documents" });
+    expect(listRes.statusCode).toBe(200);
+    expect((listRes.json() as { items: unknown[] }).items.length).toBeGreaterThanOrEqual(2);
+
+    const agentUpload = await inject(agentCookie, {
+      method: "POST",
+      url: "/api/t/acme/ai/documents",
+      payload: {
+        title: "Unauthorized Draft",
+        sourceType: "runbook",
+        content: "# Test\nBlocked for non-admin.",
+      },
+    });
+    expect(agentUpload.statusCode).toBe(403);
+
+    // Admin uploads a versioned runbook with pgvector embeddings
+    const v1 = await inject(adminCookie, {
+      method: "POST",
+      url: "/api/t/acme/ai/documents",
+      payload: {
+        title: "Redis Sentinel Failover Runbook",
+        sourceType: "runbook",
+        sourceRef: "manual:redis-failover",
+        content:
+          "# Detection\nCheck sentinel quorum alerts and master_link_status down.\n\n## Failover\nRun SENTINEL failover mymaster and verify replica promotion.",
+      },
+    });
+    expect(v1.statusCode, v1.body).toBe(201);
+    const v1Body = v1.json() as {
+      document: { id: string; version: number };
+      chunkCount: number;
+      vectorIndexed: boolean;
+    };
+    expect(v1Body.document.version).toBe(1);
+    expect(v1Body.chunkCount).toBe(2);
+    expect(v1Body.vectorIndexed).toBe(true);
+
+    // Re-uploading with updated content bumps version cleanly
+    const v2 = await inject(adminCookie, {
+      method: "POST",
+      url: "/api/t/acme/ai/documents",
+      payload: {
+        title: "Redis Sentinel Failover Runbook",
+        sourceType: "runbook",
+        sourceRef: "manual:redis-failover",
+        content:
+          "# Detection\nCheck sentinel quorum alerts and master_link_status down.\n\n## Failover\nRun SENTINEL failover mymaster and clear stale connection pools.",
+      },
+    });
+    expect(v2.statusCode, v2.body).toBe(201);
+    expect((v2.json() as { document: { version: number } }).document.version).toBe(2);
+
+    // Inspect chunks confirm pgvector embeddings stored
+    const chunksRes = await inject(agentCookie, {
+      method: "GET",
+      url: `/api/t/acme/ai/documents/${v1Body.document.id}/chunks`,
+    });
+    expect(chunksRes.statusCode).toBe(200);
+    const chunks = (chunksRes.json() as { items: Array<{ has_embedding: boolean }> }).items;
+    expect(chunks.length).toBe(2);
+    expect(chunks.every((c) => c.has_embedding)).toBe(true);
+
+    // Hybrid search finds the Redis failover doc in Acme with both semantic and keyword scores
+    const acmeSearch = await inject(agentCookie, {
+      method: "POST",
+      url: "/api/t/acme/ai/search",
+      payload: { query: "sentinel quorum failover replica", topK: 3 },
+    });
+    expect(acmeSearch.statusCode).toBe(200);
+    const acmeHits = (acmeSearch.json() as {
+      items: Array<{ documentId: string; citationKey: string; semanticScore: number }>;
+    }).items;
+    expect(acmeHits[0]?.documentId).toBe(v1Body.document.id);
+    expect(acmeHits[0]?.citationKey).toBe("KB-1");
+    expect(acmeHits[0]!.semanticScore).toBeGreaterThan(0);
+
+    // Cross-tenant RLS isolation: Globex cannot search or read Acme's Redis runbook,
+    // and Acme cannot retrieve Globex's Laem Chabang warehouse runbook
+    const globexCrossChunks = await inject(globexAdminCookie, {
+      method: "GET",
+      url: `/api/t/globex/ai/documents/${v1Body.document.id}/chunks`,
+    });
+    expect(globexCrossChunks.statusCode).toBe(404);
+
+    const globexSearch = await inject(globexAdminCookie, {
+      method: "POST",
+      url: "/api/t/globex/ai/search",
+      payload: { query: "Laem Chabang warehouse MQTT scanner" },
+    });
+    expect(globexSearch.statusCode).toBe(200);
+    const globexHits = (globexSearch.json() as { items: Array<{ documentTitle: string }> }).items;
+    expect(globexHits.some((h) => h.documentTitle.includes("Nexus Warehouse"))).toBe(true);
+
+    const acmeLeakCheck = await inject(agentCookie, {
+      method: "POST",
+      url: "/api/t/acme/ai/search",
+      payload: { query: "Laem Chabang warehouse MQTT scanner" },
+    });
+    expect(acmeLeakCheck.statusCode).toBe(200);
+    const acmeLeakHits = (acmeLeakCheck.json() as { items: Array<{ documentTitle: string }> }).items;
+    expect(acmeLeakHits.some((h) => h.documentTitle.includes("Nexus Warehouse"))).toBe(false);
+
+    // Admin deletes document cleanly
+    const delRes = await inject(adminCookie, {
+      method: "DELETE",
+      url: `/api/t/acme/ai/documents/${v1Body.document.id}`,
+    });
+    expect(delRes.statusCode).toBe(204);
   });
 });

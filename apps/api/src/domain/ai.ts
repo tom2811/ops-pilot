@@ -4,6 +4,7 @@ import {
   createLLMProvider,
   runIncidentTriage,
   type AiRunStatus,
+  type EmbeddingProvider,
   type ExecutionBudget,
   type IncidentSnapshot,
   type LLMProvider,
@@ -15,6 +16,7 @@ import { writeAudit } from "../audit.js";
 import { withTenant } from "../db.js";
 import { env } from "../env.js";
 import { AppError, forbidden, notFound } from "../errors.js";
+import { hybridSearchKnowledge, resolveEmbeddingProvider } from "./knowledge.js";
 import { assertCanRead, loadTicket } from "./tickets.js";
 
 export type AiRunRow = {
@@ -285,7 +287,7 @@ async function persistRunOutcome(
   outcome: RunIncidentTriageOutput,
 ): Promise<void> {
   await withTenant(tenantId, userId, async (client) => {
-    let fetchStepId: string | null = null;
+    const stepIdByNode = new Map<string, string>();
     for (const step of outcome.steps) {
       const inserted = await client.query<{ id: string }>(
         `insert into ai.ai_run_steps
@@ -309,12 +311,16 @@ async function persistRunOutcome(
           step.error,
         ],
       );
-      if (step.nodeName === "fetch_incident_context" && inserted.rows[0]?.id) {
-        fetchStepId = inserted.rows[0].id;
+      if (inserted.rows[0]?.id) {
+        stepIdByNode.set(step.nodeName, inserted.rows[0].id);
       }
     }
 
     for (const tool of outcome.toolExecutions) {
+      const linkedStepId =
+        tool.toolName === "search_knowledge_base"
+          ? (stepIdByNode.get("retrieve_knowledge") ?? null)
+          : (stepIdByNode.get("fetch_incident_context") ?? null);
       await client.query(
         `insert into ai.ai_tool_executions
           (tenant_id, run_id, step_id, tool_name, request_hash, status, latency_ms, output_summary, error)
@@ -322,7 +328,7 @@ async function persistRunOutcome(
         [
           tenantId,
           runId,
-          fetchStepId,
+          linkedStepId,
           tool.toolName,
           tool.requestHash,
           tool.status,
@@ -358,6 +364,7 @@ async function persistRunOutcome(
       ? {
           triage: outcome.triage,
           evidence: outcome.evidence,
+          retrieved_knowledge: outcome.retrievedKnowledge,
         }
       : null;
 
@@ -414,6 +421,7 @@ export async function startTicketInvestigation(input: {
   correlationId: string;
   idempotencyKey?: string;
   providerOverride?: LLMProvider;
+  embeddingProviderOverride?: EmbeddingProvider;
   onBackgroundError?: (error: unknown) => void;
 }): Promise<{ run: AiRunRow; deduped: boolean }> {
   if (input.role === "employee") {
@@ -471,6 +479,7 @@ export async function startTicketInvestigation(input: {
   });
 
   if (!deduped) {
+    const embeddingProvider = resolveEmbeddingProvider(input.embeddingProviderOverride);
     void (async () => {
       try {
         const outcome = await runIncidentTriage(
@@ -486,6 +495,15 @@ export async function startTicketInvestigation(input: {
             fetchIncidentSnapshot: ({ tenantId, ticketId }) =>
               withTenant(tenantId, input.userId, (client) =>
                 fetchIncidentSnapshotForTicket(client, tenantId, ticketId),
+              ),
+            searchKnowledgeBase: ({ tenantId, query, topK }) =>
+              withTenant(tenantId, input.userId, (client) =>
+                hybridSearchKnowledge(client, {
+                  tenantId,
+                  query,
+                  topK,
+                  embeddingProvider,
+                }),
               ),
           },
         );

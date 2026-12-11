@@ -14,6 +14,8 @@ import { requireAuth, requirePermission, requireTenant } from "../auth.js";
 import { withTenant } from "../db.js";
 import { AppError, badRequest } from "../errors.js";
 import { previewRoute } from "../domain/routing.js";
+import { indexResolvedTicket, resolveEmbeddingProvider } from "../domain/knowledge.js";
+import { env } from "../env.js";
 import {
   addComment,
   applyTransition,
@@ -220,7 +222,7 @@ export async function ticketRoutes(app: FastifyInstance): Promise<void> {
     const { userId, tenantId, role } = context(req);
     const params = ticketParams.parse(req.params);
     const input = transitionSchema.parse(req.body);
-    return withTenant(tenantId, userId, async (client) =>
+    const updated = await withTenant(tenantId, userId, async (client) =>
       applyTransition(
         client,
         tenantId,
@@ -236,6 +238,22 @@ export async function ticketRoutes(app: FastifyInstance): Promise<void> {
         req.correlationId,
       ),
     );
+    if (env.AI_ENABLED && updated.status_stage === "resolved") {
+      const embeddingProvider = resolveEmbeddingProvider();
+      void withTenant(tenantId, userId, (client) =>
+        indexResolvedTicket(client, {
+          tenantId,
+          ticketId: params.ticketId,
+          userId,
+          role,
+          correlationId: req.correlationId,
+          embeddingProvider,
+        }),
+      ).catch((err) => {
+        req.log.warn({ err, ticketId: params.ticketId }, "resolved ticket RAG indexing failed");
+      });
+    }
+    return updated;
   });
 
   app.post(

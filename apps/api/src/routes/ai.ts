@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import type { LLMProvider } from "@opspilot/ai";
+import type { EmbeddingProvider, LLMProvider } from "@opspilot/ai";
 import { requireAuth, requireTenant } from "../auth.js";
 import { withTenant } from "../db.js";
 import { env } from "../env.js";
@@ -35,7 +35,7 @@ function context(req: {
 
 export async function aiRoutes(
   app: FastifyInstance,
-  options: { aiProvider?: LLMProvider } = {},
+  options: { aiProvider?: LLMProvider; embeddingProvider?: EmbeddingProvider } = {},
 ): Promise<void> {
   app.addHook("preHandler", requireAuth);
   app.addHook("preHandler", requireTenant);
@@ -67,6 +67,7 @@ export async function aiRoutes(
       correlationId: req.correlationId,
       idempotencyKey: body?.idempotencyKey,
       providerOverride: options.aiProvider,
+      embeddingProviderOverride: options.embeddingProvider,
       onBackgroundError: (err) => {
         req.log.error({ err, ticketId, tenantId }, "ai investigation background failure");
       },

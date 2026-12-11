@@ -23,12 +23,15 @@ import { attachmentRoutes } from "./routes/attachments.js";
 import { inboundRoutes } from "./routes/inbound.js";
 import { metricsRoutes } from "./routes/metrics.js";
 import { aiRoutes } from "./routes/ai.js";
-import type { LLMProvider } from "@opspilot/ai";
+import { knowledgeRoutes } from "./routes/knowledge.js";
+import type { EmbeddingProvider, LLMProvider } from "@opspilot/ai";
 import "./types.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export async function buildApp(options: { aiProvider?: LLMProvider } = {}) {
+export async function buildApp(
+  options: { aiProvider?: LLMProvider; embeddingProvider?: EmbeddingProvider } = {},
+) {
   const app = Fastify({
     logger: { level: env.LOG_LEVEL },
     trustProxy: true,
@@ -140,7 +143,15 @@ export async function buildApp(options: { aiProvider?: LLMProvider } = {}) {
   await app.register(auditRoutes, { prefix: "/api" });
   await app.register(inboundRoutes, { prefix: "/api" });
   await app.register(metricsRoutes, { prefix: "/api" });
-  await app.register(aiRoutes, { prefix: "/api", aiProvider: options.aiProvider });
+  await app.register(aiRoutes, {
+    prefix: "/api",
+    aiProvider: options.aiProvider,
+    embeddingProvider: options.embeddingProvider,
+  });
+  await app.register(knowledgeRoutes, {
+    prefix: "/api",
+    embeddingProvider: options.embeddingProvider,
+  });
 
   app.get("/api/health/live", { config: { rateLimit: false } }, async () => ({ ok: true }));
   app.get("/api/health", { config: { rateLimit: false } }, async (_req, reply) => {

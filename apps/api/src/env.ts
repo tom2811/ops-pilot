@@ -67,6 +67,10 @@ const envSchema = z.object({
     (value) => (value === "" ? undefined : value),
     z.string().min(1).default("qwen2.5:7b"),
   ),
+  EMBEDDING_MODEL: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().min(1).optional(),
+  ),
   AI_MAX_RUNS_PER_HOUR: z.coerce.number().int().positive().default(10),
   AI_DAILY_TOKEN_CAP: z.coerce.number().int().positive().default(250_000),
 });
