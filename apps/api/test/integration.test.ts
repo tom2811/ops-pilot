@@ -239,6 +239,47 @@ beforeAll(async () => {
             estimatedCostUsd: 0,
           };
         }
+        if (sys.includes("Resolution Agent")) {
+          return {
+            text: JSON.stringify({
+              summary: "Post diagnostic note for on-call DBA and escalate ticket to P1.",
+              actions: [
+                {
+                  actionType: "execute_shell_command",
+                  title: "Blocked unsafe shell action",
+                  rationale: "Must be stripped by allowlist",
+                  riskLevel: "high",
+                  payload: { cmd: "rm -rf /" },
+                  supportingEvidence: [],
+                },
+                {
+                  actionType: "post_internal_note",
+                  title: "Post AI diagnostic handoff note",
+                  rationale: "Share confirmed PgBouncer saturation findings with on-call DBA.",
+                  riskLevel: "low",
+                  payload: {
+                    body: "AI Investigation Summary: Confirmed PostgreSQL pool exhaustion per KB-1.",
+                  },
+                  supportingEvidence: ["KB-1: Production API Latency Runbook"],
+                },
+                {
+                  actionType: "update_ticket_priority",
+                  title: "Escalate priority to P1",
+                  rationale: "Customer-facing 504 timeouts require P1 SLA response.",
+                  riskLevel: "medium",
+                  payload: { priorityKey: "p1" },
+                  supportingEvidence: ["ticket: 504 checkout timeouts"],
+                },
+              ],
+            }),
+            inputTokens: 155,
+            outputTokens: 110,
+            latencyMs: 26,
+            provider: "ollama",
+            model: "test-triage-model",
+            estimatedCostUsd: 0,
+          };
+        }
         return {
           text: JSON.stringify({
             categoryKey: "network",
@@ -1702,6 +1743,12 @@ describe("ai investigations", () => {
       a2a_tasks: Array<{ id: string; sender_agent: string; recipient_agent: string; status: string }>;
       a2a_messages: Array<{ message_type: string; auth_signature: string; sender_agent: string }>;
       run_memories: Array<{ memory_layer: string; title: string }>;
+      approvals: Array<{
+        id: string;
+        action_type: string;
+        status: string;
+        risk_level: string;
+      }>;
     } | null = null;
 
     for (let attempt = 0; attempt < 30; attempt += 1) {
@@ -1717,7 +1764,7 @@ describe("ai investigations", () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
 
-    expect(detailBody?.run.status).toBe("completed");
+    expect(detailBody?.run.status).toBe("awaiting_approval");
     expect(detailBody?.run.triage_output?.severity).toBe("high");
     expect(detailBody?.steps.map((s) => s.node_name)).toEqual([
       "fetch_incident_context",
@@ -1728,6 +1775,7 @@ describe("ai investigations", () => {
       "specialist_application_investigation",
       "synthesize_diagnosis",
       "evaluate_diagnosis",
+      "propose_resolution",
       "finalize_investigation",
     ]);
     expect(detailBody?.tool_executions.map((t) => t.tool_name)).toEqual([
@@ -1747,15 +1795,128 @@ describe("ai investigations", () => {
     expect(detailBody?.plan_tasks.every((t) => t.status === "completed")).toBe(true);
     expect(detailBody?.evaluations).toHaveLength(1);
     expect(detailBody?.evaluations[0]?.verdict).toBe("approved");
-    expect(detailBody?.a2a_tasks).toHaveLength(2);
+    expect(detailBody?.a2a_tasks).toHaveLength(3);
     expect(detailBody?.a2a_tasks.every((t) => t.status === "completed")).toBe(true);
-    expect(detailBody?.a2a_messages).toHaveLength(5);
+    expect(detailBody?.a2a_messages).toHaveLength(7);
     expect(detailBody?.a2a_messages.every((m) => m.auth_signature.length === 64)).toBe(true);
     expect(detailBody?.run_memories.map((m) => m.memory_layer).sort()).toEqual([
       "episodic",
       "working",
     ]);
-    expect(detailBody?.model_usage.length).toBeGreaterThanOrEqual(6);
+    expect(detailBody?.approvals).toHaveLength(2);
+    expect(detailBody?.approvals.map((a) => a.action_type)).toEqual([
+      "post_internal_note",
+      "update_ticket_priority",
+    ]);
+    expect(detailBody?.model_usage.length).toBeGreaterThanOrEqual(7);
+
+    // Human-in-the-loop approval execution & RLS enforcement
+    const noteApproval = detailBody!.approvals.find((a) => a.action_type === "post_internal_note")!;
+    const prioApproval = detailBody!.approvals.find((a) => a.action_type === "update_ticket_priority")!;
+
+    // Employee blocked (403); Globex blocked via RLS (404)
+    expect(
+      (
+        await inject(employeeCookie, {
+          method: "POST",
+          url: `/api/t/acme/ai/approvals/${noteApproval.id}/decision`,
+          payload: { decision: "approve" },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await inject(globexAdminCookie, {
+          method: "POST",
+          url: `/api/t/globex/ai/approvals/${noteApproval.id}/decision`,
+          payload: { decision: "approve" },
+        })
+      ).statusCode,
+    ).toBe(404);
+
+    // Agent approves internal note -> executes safely and writes internal comment on ticket
+    const approveRes = await inject(agentCookie, {
+      method: "POST",
+      url: `/api/t/acme/ai/approvals/${noteApproval.id}/decision`,
+      payload: { decision: "approve", note: "Verified with DBA" },
+    });
+    expect(approveRes.statusCode, approveRes.body).toBe(200);
+    expect((approveRes.json() as { approval: { status: string } }).approval.status).toBe("executed");
+
+    // Re-approving same approval is rejected with 409 conflict (idempotent safety)
+    expect(
+      (
+        await inject(agentCookie, {
+          method: "POST",
+          url: `/api/t/acme/ai/approvals/${noteApproval.id}/decision`,
+          payload: { decision: "approve" },
+        })
+      ).statusCode,
+    ).toBe(409);
+
+    // Verify real internal comment was written to the ticket
+    const ticketAfterNote = (
+      await inject(agentCookie, { method: "GET", url: `/api/t/acme/tickets/${ticketId}` })
+    ).json() as { comments: Array<{ body: string; visibility: string }> };
+    expect(
+      ticketAfterNote.comments.some(
+        (c) => c.visibility === "internal" && c.body.includes("AI Investigation Summary"),
+      ),
+    ).toBe(true);
+
+    // Agent rejects second action -> run transitions from awaiting_approval to completed
+    const rejectRes = await inject(agentCookie, {
+      method: "POST",
+      url: `/api/t/acme/ai/approvals/${prioApproval.id}/decision`,
+      payload: { decision: "reject", note: "Keep current priority for now" },
+    });
+    expect(rejectRes.statusCode, rejectRes.body).toBe(200);
+    expect((rejectRes.json() as { approval: { status: string } }).approval.status).toBe("rejected");
+
+    const finalRunRes = await inject(agentCookie, {
+      method: "GET",
+      url: `/api/t/acme/ai/runs/${runId}`,
+    });
+    expect((finalRunRes.json() as { run: { status: string } }).run.status).toBe("completed");
+
+    // Verify AI Dashboard metrics & Agent Definitions management
+    const adminCookie = await login("admin@acme.test");
+    const dashRes = await inject(agentCookie, { method: "GET", url: "/api/t/acme/ai/dashboard?days=30" });
+    expect(dashRes.statusCode, dashRes.body).toBe(200);
+    const dash = dashRes.json() as {
+      summary: { total_runs: number; executed_approvals: number; rejected_approvals: number };
+      by_agent: Array<{ agent_key: string }>;
+      by_model: Array<{ provider: string }>;
+    };
+    expect(dash.summary.total_runs).toBeGreaterThanOrEqual(1);
+    expect(dash.summary.executed_approvals).toBeGreaterThanOrEqual(1);
+    expect(dash.summary.rejected_approvals).toBeGreaterThanOrEqual(1);
+    expect(dash.by_agent.length).toBeGreaterThanOrEqual(5);
+    expect(dash.by_model.length).toBeGreaterThanOrEqual(1);
+
+    const agentsRes = await inject(agentCookie, { method: "GET", url: "/api/t/acme/ai/agents" });
+    expect(agentsRes.statusCode).toBe(200);
+    expect((agentsRes.json() as { items: unknown[] }).items).toHaveLength(9);
+
+    // Only tenant_admin can patch agent definitions
+    expect(
+      (
+        await inject(agentCookie, {
+          method: "PATCH",
+          url: "/api/t/acme/ai/agents/resolution",
+          payload: { isActive: true },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await inject(adminCookie, {
+          method: "PATCH",
+          url: "/api/t/acme/ai/agents/resolution",
+          payload: { isActive: true, limits: { maxTokens: 1200, timeoutMs: 30000 } },
+        })
+      ).statusCode,
+    ).toBe(200);
 
     // Cross-tenant RLS blocks Globex from inspecting Acme's AI run
     const crossTenant = await inject(globexAdminCookie, {

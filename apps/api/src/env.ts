@@ -77,6 +77,22 @@ const envSchema = z.object({
     (value) => (value === "" ? undefined : value),
     z.string().min(16).optional(),
   ),
+  AI_REASONING_PROVIDER: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.enum(["gemini", "ollama", "groq", "vllm", "openai", "openrouter"]).optional(),
+  ),
+  AI_REASONING_BASE_URL: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().min(1).optional(),
+  ),
+  AI_REASONING_API_KEY: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().min(1).optional(),
+  ),
+  AI_REASONING_MODEL: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().min(1).optional(),
+  ),
 });
 
 export const env = envSchema.parse(process.env);

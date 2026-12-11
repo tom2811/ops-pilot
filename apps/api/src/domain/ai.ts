@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import {
   createLLMProvider,
+  createModelRouter,
   runIncidentTriage,
   runMultiAgentInvestigation,
   type A2AMessageEnvelope,
@@ -16,6 +17,8 @@ import {
   type InvestigationPlan,
   type LLMProvider,
   type MemoryRecord,
+  type ModelRouter,
+  type ResolutionProposal,
   type RunIncidentTriageOutput,
   type RunMultiAgentOutput,
   type SpecialistFinding,
@@ -27,6 +30,11 @@ import { writeAudit } from "../audit.js";
 import { withTenant } from "../db.js";
 import { env } from "../env.js";
 import { AppError, forbidden, notFound } from "../errors.js";
+import {
+  listApprovals,
+  persistProposedApprovals,
+  type AiApprovalRow,
+} from "./approvals.js";
 import { hybridSearchKnowledge, resolveEmbeddingProvider } from "./knowledge.js";
 import {
   recallTenantMemories,
@@ -209,6 +217,26 @@ export function resolveAiProvider(override?: LLMProvider): LLMProvider | null {
   });
 }
 
+export function resolveModelRouter(defaultProvider: LLMProvider, override?: LLMProvider): ModelRouter {
+  if (override || !env.AI_REASONING_PROVIDER || !env.AI_REASONING_MODEL) {
+    return createModelRouter({ defaultProvider });
+  }
+  const reasoningProvider = createLLMProvider({
+    provider: env.AI_REASONING_PROVIDER,
+    baseUrl: env.AI_REASONING_BASE_URL,
+    apiKey: env.AI_REASONING_API_KEY ?? env.LLM_API_KEY,
+    model: env.AI_REASONING_MODEL,
+  });
+  return createModelRouter({
+    defaultProvider,
+    routes: {
+      diagnosis: reasoningProvider,
+      evaluator: reasoningProvider,
+      resolution: reasoningProvider,
+    },
+  });
+}
+
 export async function fetchIncidentSnapshotForTicket(
   client: pg.PoolClient,
   tenantId: string,
@@ -379,6 +407,7 @@ type PersistableOutcome = RunIncidentTriageOutput & {
   specialistFindings?: SpecialistFinding[];
   diagnosis?: DiagnosisResult | null;
   evaluations?: EvaluationResult[];
+  resolutionProposal?: ResolutionProposal | null;
   a2aTasks?: A2ATaskRecord[];
   a2aMessages?: A2AMessageEnvelope[];
 };
@@ -473,7 +502,7 @@ async function persistRunOutcome(
       const isLast = pIdx === plans.length - 1;
       const planStatus = !isLast
         ? "revised"
-        : outcome.status === "completed"
+        : outcome.status === "completed" || outcome.status === "awaiting_approval"
           ? "completed"
           : "failed";
       const insertedPlan = await client.query<{ id: string }>(
@@ -604,13 +633,25 @@ async function persistRunOutcome(
       });
     }
 
-    if (outcome.status === "completed" && outcome.episodicWriteback) {
+    if (
+      (outcome.status === "completed" || outcome.status === "awaiting_approval") &&
+      outcome.episodicWriteback
+    ) {
       await upsertEpisodicMemory(client, {
         tenantId,
         runId,
         ticketId,
         episodic: outcome.episodicWriteback,
         embeddingProvider,
+      });
+    }
+
+    if (outcome.resolutionProposal && outcome.resolutionProposal.actions.length > 0) {
+      await persistProposedApprovals(client, {
+        tenantId,
+        runId,
+        ticketId,
+        actions: outcome.resolutionProposal.actions,
       });
     }
 
@@ -625,6 +666,7 @@ async function persistRunOutcome(
           specialist_findings: findings,
           diagnosis: outcome.diagnosis ?? null,
           evaluations: outcome.evaluations ?? [],
+          resolution_proposal: outcome.resolutionProposal ?? null,
         }
       : null;
 
@@ -741,11 +783,13 @@ export async function startTicketInvestigation(input: {
 
   if (!deduped) {
     const embeddingProvider = resolveEmbeddingProvider(input.embeddingProviderOverride);
+    const providerRouter = resolveModelRouter(provider, input.providerOverride);
     const mode = input.mode ?? "full";
     void (async () => {
       try {
         const deps = {
           provider,
+          providerRouter,
           fetchIncidentSnapshot: ({ tenantId, ticketId }: { tenantId: string; ticketId: string }) =>
             withTenant(tenantId, input.userId, (client) =>
               fetchIncidentSnapshotForTicket(client, tenantId, ticketId),
@@ -795,6 +839,7 @@ export async function startTicketInvestigation(input: {
           tenantSlug: input.tenantSlug,
           ticketId: input.ticketId,
           correlationId: input.correlationId,
+          enableResolution: mode === "full",
         };
         const outcome: PersistableOutcome =
           mode === "triage"
@@ -858,6 +903,7 @@ export async function getAiRunDetail(
   a2a_tasks: AiA2ATaskRow[];
   a2a_messages: AiA2AMessageRow[];
   run_memories: AiMemoryRow[];
+  approvals: AiApprovalRow[];
 }> {
   const [
     runRes,
@@ -870,6 +916,7 @@ export async function getAiRunDetail(
     a2aTasksRes,
     a2aMsgsRes,
     runMemRes,
+    approvals,
   ] = await Promise.all([
     client.query<AiRunRow>(`select * from ai.ai_runs where tenant_id = $1 and id = $2`, [
       tenantId,
@@ -916,6 +963,7 @@ export async function getAiRunDetail(
        order by created_at asc`,
       [tenantId, runId],
     ),
+    listApprovals(client, { tenantId, runId }),
   ]);
 
   const run = runRes.rows[0];
@@ -932,5 +980,6 @@ export async function getAiRunDetail(
     a2a_tasks: a2aTasksRes.rows,
     a2a_messages: a2aMsgsRes.rows,
     run_memories: runMemRes.rows,
+    approvals,
   };
 }
