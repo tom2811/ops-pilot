@@ -6,7 +6,9 @@ coverage/
 !.env.example
 .DS_Store
 *.log
-docs/
+docs/*
+!docs/architecture/
+!docs/decisions/
 data/
 
 backups/

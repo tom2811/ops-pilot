@@ -27,6 +27,15 @@ x-app-env: &app-env
   SMTP_REPLY_TO: ${SMTP_REPLY_TO:-}
   UPLOAD_DIR: /app/uploads
   LOG_LEVEL: info
+  AI_ENABLED: ${AI_ENABLED:-false}
+  LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+  LLM_BASE_URL: ${LLM_BASE_URL:-http://ollama:11434/v1}
+  LLM_API_KEY: ${LLM_API_KEY:-}
+  LLM_MODEL: ${LLM_MODEL:-qwen2.5:7b}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+  AI_A2A_SECRET: ${AI_A2A_SECRET:-dev-a2a-signing-secret}
+  AI_MAX_RUNS_PER_HOUR: ${AI_MAX_RUNS_PER_HOUR:-10}
+  AI_DAILY_TOKEN_CAP: ${AI_DAILY_TOKEN_CAP:-250000}
 
 services:
   postgres:
@@ -138,7 +147,17 @@ services:
     entrypoint: ["/bin/sh", "/entrypoint.sh"]
     restart: unless-stopped
 
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["ai"]
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    restart: unless-stopped
+
 volumes:
   postgres_data:
   n8n_data:
   uploads_data:
+  ollama_data:
