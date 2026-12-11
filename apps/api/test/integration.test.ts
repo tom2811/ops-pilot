@@ -115,7 +115,34 @@ beforeAll(async () => {
 
   const { buildApp } = await import("../src/app.js");
   slaDomain = await import("../src/domain/sla.js");
-  app = await buildApp();
+  app = await buildApp({
+    aiProvider: {
+      providerName: "ollama",
+      model: "test-triage-model",
+      async complete() {
+        return {
+          text: JSON.stringify({
+            categoryKey: "network",
+            severity: "high",
+            prioritySuggestion: "high",
+            confidence: 0.88,
+            summary: "Elevated latency linked to network routing instability.",
+            affectedComponents: ["Edge Router", "API Gateway"],
+            symptoms: ["10-15s request latency", "Intermittent timeouts"],
+            missingInformation: ["Affected POP region"],
+            recommendedNextAgents: ["infrastructure_investigation", "diagnosis"],
+            reasoning: "Ticket description indicates sustained production timeouts.",
+          }),
+          inputTokens: 320,
+          outputTokens: 140,
+          latencyMs: 45,
+          provider: "ollama",
+          model: "test-triage-model",
+          estimatedCostUsd: 0,
+        };
+      },
+    },
+  });
   await app.ready();
   admin = new pg.Pool({ connectionString: adminUrl, max: 4 });
 
@@ -1469,5 +1496,99 @@ describe("ticket merge", () => {
     );
     expect(notice.rowCount).toBe(1);
     expect(notice.rows[0]?.subject).toContain(String(ticketA.number));
+  });
+});
+
+describe("ai investigations", () => {
+  it("blocks employees, runs LangGraph triage for agents, deduplicates, and enforces tenant RLS", async () => {
+    const employeeCookie = await login("employee@acme.test");
+    const agentCookie = await login("agent@acme.test");
+    const globexAdminCookie = await login("admin@globex.test");
+
+    const created = await inject(employeeCookie, {
+      method: "POST",
+      url: "/api/t/acme/tickets",
+      payload: {
+        subject: "Production API slow with 10-15s timeouts",
+        description: "Customers report repeated 504 timeouts across checkout endpoints.",
+        categoryId: fixtures.acmeCategory,
+      },
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const ticketId = (created.json() as { id: string }).id;
+
+    // Employees cannot access AI status or trigger investigations
+    expect((await inject(employeeCookie, { method: "GET", url: "/api/t/acme/ai/status" })).statusCode).toBe(403);
+    expect(
+      (
+        await inject(employeeCookie, {
+          method: "POST",
+          url: `/api/t/acme/tickets/${ticketId}/ai/investigations`,
+          payload: {},
+        })
+      ).statusCode,
+    ).toBe(403);
+
+    // Agent checks AI status
+    const statusRes = await inject(agentCookie, { method: "GET", url: "/api/t/acme/ai/status" });
+    expect(statusRes.statusCode).toBe(200);
+    expect((statusRes.json() as { enabled: boolean }).enabled).toBe(true);
+
+    // Agent triggers an investigation with an explicit idempotency key
+    const idemKey = `test-run-${ticketId}`;
+    const startRes = await inject(agentCookie, {
+      method: "POST",
+      url: `/api/t/acme/tickets/${ticketId}/ai/investigations`,
+      payload: { idempotencyKey: idemKey },
+    });
+    expect(startRes.statusCode, startRes.body).toBe(202);
+    const runId = (startRes.json() as { run: { id: string } }).run.id;
+
+    // Duplicate idempotency key deduplicates instead of creating a second run
+    const dedupeRes = await inject(agentCookie, {
+      method: "POST",
+      url: `/api/t/acme/tickets/${ticketId}/ai/investigations`,
+      payload: { idempotencyKey: idemKey },
+    });
+    expect(dedupeRes.statusCode).toBe(200);
+    expect((dedupeRes.json() as { run: { id: string }; deduped: boolean }).deduped).toBe(true);
+
+    // Poll until background LangGraph triage completes
+    let detailBody: {
+      run: { status: string; triage_output: { severity: string; confidence: number } | null };
+      steps: Array<{ node_name: string }>;
+      tool_executions: Array<{ tool_name: string }>;
+      model_usage: Array<{ input_tokens: number; output_tokens: number }>;
+    } | null = null;
+
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const detailRes = await inject(agentCookie, {
+        method: "GET",
+        url: `/api/t/acme/ai/runs/${runId}`,
+      });
+      expect(detailRes.statusCode).toBe(200);
+      detailBody = detailRes.json();
+      if (detailBody && detailBody.run.status !== "running" && detailBody.run.status !== "queued") {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+
+    expect(detailBody?.run.status).toBe("completed");
+    expect(detailBody?.run.triage_output?.severity).toBe("high");
+    expect(detailBody?.steps.map((s) => s.node_name)).toEqual([
+      "fetch_incident_context",
+      "triage_incident",
+      "finalize_investigation",
+    ]);
+    expect(detailBody?.tool_executions[0]?.tool_name).toBe("fetch_ticket_context");
+    expect(detailBody?.model_usage[0]?.input_tokens).toBe(320);
+
+    // Cross-tenant RLS blocks Globex from inspecting Acme's AI run
+    const crossTenant = await inject(globexAdminCookie, {
+      method: "GET",
+      url: `/api/t/globex/ai/runs/${runId}`,
+    });
+    expect(crossTenant.statusCode).toBe(404);
   });
 });

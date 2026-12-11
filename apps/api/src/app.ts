@@ -22,11 +22,13 @@ import { auditRoutes } from "./routes/audit.js";
 import { attachmentRoutes } from "./routes/attachments.js";
 import { inboundRoutes } from "./routes/inbound.js";
 import { metricsRoutes } from "./routes/metrics.js";
+import { aiRoutes } from "./routes/ai.js";
+import type { LLMProvider } from "@opspilot/ai";
 import "./types.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export async function buildApp() {
+export async function buildApp(options: { aiProvider?: LLMProvider } = {}) {
   const app = Fastify({
     logger: { level: env.LOG_LEVEL },
     trustProxy: true,
@@ -138,6 +140,7 @@ export async function buildApp() {
   await app.register(auditRoutes, { prefix: "/api" });
   await app.register(inboundRoutes, { prefix: "/api" });
   await app.register(metricsRoutes, { prefix: "/api" });
+  await app.register(aiRoutes, { prefix: "/api", aiProvider: options.aiProvider });
 
   app.get("/api/health/live", { config: { rateLimit: false } }, async () => ({ ok: true }));
   app.get("/api/health", { config: { rateLimit: false } }, async (_req, reply) => {

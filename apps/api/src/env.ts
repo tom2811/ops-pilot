@@ -52,6 +52,23 @@ const envSchema = z.object({
   ),
   UPLOAD_DIR: z.string().min(1).default("./data/uploads"),
   LOG_LEVEL: z.string().default("info"),
+  AI_ENABLED: z
+    .string()
+    .default("false")
+    .transform((value) => value === "true"),
+  LLM_PROVIDER: z
+    .preprocess(
+      (value) => (value === "" ? undefined : value),
+      z.enum(["gemini", "ollama", "groq", "vllm", "openai", "openrouter"]).default("ollama"),
+    ),
+  LLM_BASE_URL: z.preprocess((value) => (value === "" ? undefined : value), z.string().min(1).optional()),
+  LLM_API_KEY: z.preprocess((value) => (value === "" ? undefined : value), z.string().min(1).optional()),
+  LLM_MODEL: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().min(1).default("qwen2.5:7b"),
+  ),
+  AI_MAX_RUNS_PER_HOUR: z.coerce.number().int().positive().default(10),
+  AI_DAILY_TOKEN_CAP: z.coerce.number().int().positive().default(250_000),
 });
 
 export const env = envSchema.parse(process.env);
