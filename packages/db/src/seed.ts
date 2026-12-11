@@ -2053,6 +2053,102 @@ async function main() {
       }
     }
 
+    const aiAgentDefsTable = await client.query<{ exists: string | null }>(
+      "select to_regclass('ai.ai_agent_definitions')::text as exists",
+    );
+    if (aiAgentDefsTable.rows[0]?.exists) {
+      const defaultAgents = [
+        {
+          key: "incident_triage",
+          name: "Incident Triage Agent",
+          role: "Classifies incident category, severity, affected components, and initial priority from ticket context and attachments.",
+          tools: ["fetch_ticket_context"],
+          limits: { maxTokens: 1200, timeoutMs: 30000 },
+        },
+        {
+          key: "knowledge_retrieval",
+          name: "Knowledge Retrieval Agent",
+          role: "Performs hybrid pgvector + BM25 search across tenant runbooks and recalls episodic/semantic operational memory.",
+          tools: ["search_knowledge_base", "recall_memories"],
+          limits: { maxTokens: 0, timeoutMs: 15000 },
+        },
+        {
+          key: "planning",
+          name: "Planning Agent",
+          role: "Breaks incidents into focused parallel specialist tasks and revises investigation plans on Critic feedback.",
+          tools: ["dispatch_a2a_task"],
+          limits: { maxTokens: 1000, timeoutMs: 30000, maxRevisions: 1 },
+        },
+        {
+          key: "database_investigation",
+          name: "Database Investigation Agent",
+          role: "Analyzes PostgreSQL pool saturation, lock contention, query latency, and replication anomalies.",
+          tools: ["search_knowledge_base", "recall_memories"],
+          limits: { maxTokens: 1000, timeoutMs: 30000 },
+        },
+        {
+          key: "infrastructure_investigation",
+          name: "Infrastructure Investigation Agent",
+          role: "Investigates network links, BGP/DWDM optics, hardware alerts, container health, and facility telemetry.",
+          tools: ["search_knowledge_base", "recall_memories"],
+          limits: { maxTokens: 1000, timeoutMs: 30000 },
+        },
+        {
+          key: "application_investigation",
+          name: "Application Investigation Agent",
+          role: "Investigates API timeouts, service deployments, error traces, queue backlogs, and upstream integrations.",
+          tools: ["search_knowledge_base", "recall_memories"],
+          limits: { maxTokens: 1000, timeoutMs: 30000 },
+        },
+        {
+          key: "diagnosis",
+          name: "Root-Cause Diagnosis Agent",
+          role: "Correlates specialist findings, RAG citations, and operational memory into an evidence-backed root cause diagnosis.",
+          tools: ["write_episodic_memory"],
+          limits: { maxTokens: 1400, timeoutMs: 35000 },
+        },
+        {
+          key: "evaluator",
+          name: "Evaluation / Critic Agent",
+          role: "Audits diagnosis evidence sufficiency, catches unsupported claims, and triggers bounded plan revisions when needed.",
+          tools: ["send_a2a_feedback"],
+          limits: { maxTokens: 900, timeoutMs: 30000 },
+        },
+        {
+          key: "resolution",
+          name: "Resolution Agent",
+          role: "Proposes safe, allowlisted corrective actions (internal notes, priority updates, team reassignments, customer replies) gated by human approval.",
+          tools: ["propose_allowlisted_action"],
+          limits: { maxTokens: 1000, timeoutMs: 30000 },
+        },
+      ];
+
+      for (const tenantId of [acme, globex]) {
+        for (const agent of defaultAgents) {
+          await client.query(
+            `insert into ai.ai_agent_definitions
+              (tenant_id, agent_key, display_name, role_description, allowed_tools, model_config, limits, is_active)
+             values ($1, $2, $3, $4, $5, $6, $7, true)
+             on conflict (tenant_id, agent_key) do update set
+               display_name = excluded.display_name,
+               role_description = excluded.role_description,
+               allowed_tools = excluded.allowed_tools,
+               limits = excluded.limits,
+               updated_at = now()`,
+            [
+              tenantId,
+              agent.key,
+              agent.name,
+              agent.role,
+              JSON.stringify(agent.tools),
+              JSON.stringify({ temperature: 0.1 }),
+              JSON.stringify(agent.limits),
+            ],
+          );
+        }
+      }
+    }
+
     await client.query("commit");
     console.log("seeded Apex Cloud Systems and Nexus Global Logistics");
   } catch (error) {
