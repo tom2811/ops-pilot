@@ -119,6 +119,7 @@ export function AiInvestigationPanel({
   const activeRun = detail?.run ?? runs[0] ?? null;
   const isRunning = activeRun?.status === "queued" || activeRun?.status === "running";
   const triage = activeRun?.triage_output ?? null;
+  const citations = activeRun?.final_output?.retrieved_knowledge ?? [];
   const totalTokens =
     detail?.model_usage.reduce((acc, u) => acc + u.input_tokens + u.output_tokens, 0) ??
     activeRun?.budget?.tokensUsed ??
@@ -264,6 +265,26 @@ export function AiInvestigationPanel({
                   </div>
                 )}
               </div>
+
+              {citations.length > 0 && (
+                <div>
+                  <p className="ai-subhead">Supporting knowledge & citations</p>
+                  <div className="kb-citation-list">
+                    {citations.map((item) => (
+                      <div key={item.chunkId} className="kb-citation-card">
+                        <div className="ai-step-main">
+                          <span className="badge subtle mono">{item.citationKey}</span>
+                          <strong>{item.documentTitle}</strong>
+                          {item.sectionTitle && <span className="muted small">/ {item.sectionTitle}</span>}
+                          <span className="badge subtle">{humanize(item.sourceType)}</span>
+                          <span className="muted small mono">v{item.documentVersion}</span>
+                        </div>
+                        <p className="small muted">{item.content.slice(0, 320)}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

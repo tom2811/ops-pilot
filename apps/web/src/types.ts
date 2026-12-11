@@ -435,6 +435,46 @@ export type AiTriageOutput = {
   reasoning: string;
 };
 
+export type AiKnowledgeCitation = {
+  chunkId: string;
+  documentId: string;
+  documentTitle: string;
+  documentVersion: number;
+  sourceType: "runbook" | "architecture" | "troubleshooting" | "incident_report" | "canned_response";
+  sectionTitle: string | null;
+  content: string;
+  semanticScore: number;
+  keywordScore: number;
+  fusedScore: number;
+  citationKey: string;
+};
+
+export type AiDocument = {
+  id: string;
+  title: string;
+  source_type: AiKnowledgeCitation["sourceType"];
+  source_ref: string | null;
+  version: number;
+  status: "pending" | "indexed" | "failed";
+  metadata: Record<string, unknown>;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+  chunk_count?: number;
+  embedded_chunk_count?: number;
+};
+
+export type AiDocumentChunk = {
+  id: string;
+  document_id: string;
+  chunk_index: number;
+  section_title: string | null;
+  content: string;
+  token_count: number;
+  has_embedding: boolean;
+  created_at: string;
+};
+
 export type AiRun = {
   id: string;
   ticket_id: string;
@@ -442,6 +482,10 @@ export type AiRun = {
   status: "queued" | "running" | "awaiting_approval" | "completed" | "failed" | "budget_exceeded";
   current_node: string | null;
   triage_output: AiTriageOutput | null;
+  final_output?: {
+    triage?: AiTriageOutput;
+    retrieved_knowledge?: AiKnowledgeCitation[];
+  } | null;
   budget: {
     maxSteps?: number;
     stepsUsed?: number;

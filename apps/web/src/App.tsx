@@ -29,6 +29,7 @@ import { ReportsPage } from "./pages/ReportsPage.js";
 import { TicketDetailPage } from "./pages/TicketDetailPage.js";
 import { TicketsPage } from "./pages/TicketsPage.js";
 import { UsersPage } from "./pages/UsersPage.js";
+import { KnowledgeBasePage } from "./pages/KnowledgeBasePage.js";
 
 function TenantLayoutSkeleton({
   collapsed,
@@ -205,6 +206,7 @@ function sectionTitle(pathname: string): string {
   if (pathname.includes("/reports")) return "Reports";
   if (pathname.includes("/users")) return "People";
   if (pathname.includes("/email-logs")) return "Email delivery logs";
+  if (pathname.includes("/knowledge")) return "Knowledge base";
   if (pathname.includes("/audit")) return "Audit log";
   if (/\/tickets\/[^/]+/.test(pathname)) return "Ticket";
   return "Tickets";
@@ -310,7 +312,13 @@ function TenantLayout() {
   const navGroups: { label: string; items: ReturnType<typeof makeItem>[] }[] = [
     {
       label: "Workspace",
-      items: [makeItem("overview", "Overview", "overview"), makeItem("tickets", "Tickets", "ticket")],
+      items: [
+        makeItem("overview", "Overview", "overview"),
+        makeItem("tickets", "Tickets", "ticket"),
+        ...(membership.role !== "employee"
+          ? [makeItem("knowledge", "Knowledge base", "book")]
+          : []),
+      ],
     },
     {
       label: "Insights",
@@ -611,6 +619,7 @@ export function App() {
           <Route path="users" element={<UsersPage />} />
           <Route path="audit" element={<AuditLogPage />} />
           <Route path="email-logs" element={<EmailLogsPage />} />
+          <Route path="knowledge" element={<KnowledgeBasePage />} />
         </Route>
         <Route path="*" element={<NotFound />} />
       </Routes>

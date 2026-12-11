@@ -4541,3 +4541,34 @@ body.sheet-open {
   flex-wrap: wrap;
 }
 
+.kb-search-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 170px auto;
+  gap: 8px;
+  align-items: center;
+}
+
+@media (max-width: 760px) {
+  .kb-search-bar {
+    grid-template-columns: 1fr;
+  }
+}
+
+.kb-citation-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kb-citation-card,
+.kb-chunk-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+}
+
+
