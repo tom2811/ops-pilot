@@ -475,6 +475,63 @@ export type AiDocumentChunk = {
   created_at: string;
 };
 
+export type AiSpecialistFinding = {
+  agentKey: string;
+  taskKey: string;
+  planVersion: number;
+  status: "completed" | "failed";
+  hypothesis: string;
+  findings: string[];
+  supportingCitations: string[];
+  confidence: number;
+  recommendedChecks: string[];
+  error: string | null;
+};
+
+export type AiDiagnosisOutput = {
+  rootCause: string;
+  confidence: number;
+  impactAssessment: string;
+  supportingEvidence: string[];
+  alternativeHypotheses: string[];
+  recommendedActions: string[];
+  reasoning: string;
+};
+
+export type AiPlan = {
+  id: string;
+  version: number;
+  objective: string;
+  strategy: string;
+  revision_reason: string | null;
+  status: string;
+  created_at: string;
+};
+
+export type AiPlanTask = {
+  id: string;
+  plan_id: string;
+  task_key: string;
+  assigned_agent: string;
+  title: string;
+  instructions: string;
+  status: string;
+  output: AiSpecialistFinding | null;
+  error: string | null;
+};
+
+export type AiEvaluation = {
+  id: string;
+  iteration: number;
+  verdict: "approved" | "revise" | "insufficient_evidence";
+  confidence: string | number;
+  evidence_sufficiency: string | number;
+  issues: string[];
+  missing_checks: string[];
+  feedback: string;
+  created_at: string;
+};
+
 export type AiRun = {
   id: string;
   ticket_id: string;
@@ -485,6 +542,8 @@ export type AiRun = {
   final_output?: {
     triage?: AiTriageOutput;
     retrieved_knowledge?: AiKnowledgeCitation[];
+    specialist_findings?: AiSpecialistFinding[];
+    diagnosis?: AiDiagnosisOutput | null;
   } | null;
   budget: {
     maxSteps?: number;
@@ -539,4 +598,7 @@ export type AiRunDetail = {
   steps: AiRunStep[];
   tool_executions: AiToolExecution[];
   model_usage: AiModelUsage[];
+  plans?: AiPlan[];
+  plan_tasks?: AiPlanTask[];
+  evaluations?: AiEvaluation[];
 };

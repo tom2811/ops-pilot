@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, errorMessage, formatDate, humanize, post } from "../api.js";
 import { EmptyState, ErrorAlert } from "../components.js";
-import type { AiRun, AiRunDetail, AiStatus } from "../types.js";
+import type { AiEvaluation, AiRun, AiRunDetail, AiStatus } from "../types.js";
 
 function severityTone(severity: string): string {
   switch (severity) {
@@ -28,6 +28,12 @@ function runStatusTone(status: AiRun["status"]): string {
     default:
       return "subtle";
   }
+}
+
+function verdictTone(verdict: AiEvaluation["verdict"]): string {
+  if (verdict === "approved") return "sla-met";
+  if (verdict === "revise") return "sla-at_risk";
+  return "sla-breached";
 }
 
 export function AiInvestigationPanel({
@@ -83,9 +89,7 @@ export function AiInvestigationPanel({
         const res = await api<AiRunDetail>(`/t/${tenantSlug}/ai/runs/${selectedRunId}`);
         if (cancelled) return;
         setDetail(res);
-        setRuns((prev) =>
-          prev.map((item) => (item.id === res.run.id ? res.run : item)),
-        );
+        setRuns((prev) => prev.map((item) => (item.id === res.run.id ? res.run : item)));
         if (res.run.status === "queued" || res.run.status === "running") {
           timer = setTimeout(() => void fetchDetail(), 2000);
         }
@@ -105,10 +109,21 @@ export function AiInvestigationPanel({
     setStarting(true);
     setError(null);
     try {
-      const res = await post<{ run: AiRun }>(`/t/${tenantSlug}/tickets/${ticketId}/ai/investigations`, {});
+      const res = await post<{ run: AiRun }>(
+        `/t/${tenantSlug}/tickets/${ticketId}/ai/investigations`,
+        { mode: "full" },
+      );
       setRuns((prev) => [res.run, ...prev.filter((r) => r.id !== res.run.id)]);
       setSelectedRunId(res.run.id);
-      setDetail({ run: res.run, steps: [], tool_executions: [], model_usage: [] });
+      setDetail({
+        run: res.run,
+        steps: [],
+        tool_executions: [],
+        model_usage: [],
+        plans: [],
+        plan_tasks: [],
+        evaluations: [],
+      });
     } catch (caught) {
       setError(errorMessage(caught));
     } finally {
@@ -120,6 +135,13 @@ export function AiInvestigationPanel({
   const isRunning = activeRun?.status === "queued" || activeRun?.status === "running";
   const triage = activeRun?.triage_output ?? null;
   const citations = activeRun?.final_output?.retrieved_knowledge ?? [];
+  const diagnosis = activeRun?.final_output?.diagnosis ?? null;
+  const plans = detail?.plans ?? [];
+  const planTasks = detail?.plan_tasks ?? [];
+  const evaluations = detail?.evaluations ?? [];
+  const latestEvaluation = evaluations.at(-1) ?? null;
+  const latestPlan = plans.at(-1) ?? null;
+
   const totalTokens =
     detail?.model_usage.reduce((acc, u) => acc + u.input_tokens + u.output_tokens, 0) ??
     activeRun?.budget?.tokensUsed ??
@@ -160,7 +182,7 @@ export function AiInvestigationPanel({
             disabled={starting || isRunning || !aiStatus?.enabled}
             onClick={() => void triggerRun()}
           >
-            {starting || isRunning ? "Investigating..." : "Run AI triage"}
+            {starting || isRunning ? "Investigating..." : "Run AI investigation"}
           </button>
         </div>
       </div>
@@ -172,11 +194,13 @@ export function AiInvestigationPanel({
       ) : !aiStatus?.enabled && !activeRun ? (
         <p className="muted small">
           Set <span className="mono">AI_ENABLED=true</span> and an OpenAI-compatible provider
-          (Gemini, Groq, Ollama, or vLLM) on the API service to enable autonomous incident triage.
+          (Gemini, Groq, Ollama, or vLLM) on the API service to enable multi-agent incident
+          investigation.
         </p>
       ) : !activeRun ? (
         <EmptyState title="No AI investigation yet">
-          Run triage to classify severity, extract symptoms from ticket logs, and plan specialist steps.
+          Run a multi-agent investigation to classify severity, search tenant runbooks, delegate
+          parallel specialist checks, and synthesize a critic-verified root cause.
         </EmptyState>
       ) : (
         <div className="stack">
@@ -184,6 +208,12 @@ export function AiInvestigationPanel({
             <span className={`badge ${runStatusTone(activeRun.status)}`}>
               {humanize(activeRun.status)}
             </span>
+            {latestEvaluation && (
+              <span className={`badge ${verdictTone(latestEvaluation.verdict)}`}>
+                Critic: {humanize(latestEvaluation.verdict)} (
+                {Math.round(Number(latestEvaluation.evidence_sufficiency) * 100)}% evidence)
+              </span>
+            )}
             {activeRun.current_node && isRunning && (
               <span className="muted small mono">node: {activeRun.current_node}</span>
             )}
@@ -198,6 +228,131 @@ export function AiInvestigationPanel({
 
           {activeRun.error && <ErrorAlert message={activeRun.error} />}
 
+          {diagnosis && (
+            <div className="ai-diagnosis-card">
+              <div className="ai-step-main">
+                <p className="ai-subhead" style={{ marginBottom: 0 }}>
+                  Root cause diagnosis
+                </p>
+                <span className="badge subtle">
+                  Confidence: {Math.round(diagnosis.confidence * 100)}%
+                </span>
+              </div>
+              <p className="ai-root-cause">{diagnosis.rootCause}</p>
+              <p className="muted small">{diagnosis.impactAssessment}</p>
+
+              <div className="ai-meta-grid">
+                {diagnosis.recommendedActions.length > 0 && (
+                  <div>
+                    <p className="ai-subhead">Recommended corrective actions</p>
+                    <ul className="ai-bullet-list">
+                      {diagnosis.recommendedActions.map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {diagnosis.supportingEvidence.length > 0 && (
+                  <div>
+                    <p className="ai-subhead">Supporting evidence</p>
+                    <ul className="ai-bullet-list">
+                      {diagnosis.supportingEvidence.map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {diagnosis.alternativeHypotheses.length > 0 && (
+                  <div>
+                    <p className="ai-subhead">Alternative hypotheses</p>
+                    <ul className="ai-bullet-list">
+                      {diagnosis.alternativeHypotheses.map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+
+              {latestEvaluation && (
+                <div className="ai-critic-note">
+                  <span className="small">
+                    <strong>Critic evaluation (iter #{latestEvaluation.iteration}):</strong>{" "}
+                    {latestEvaluation.feedback}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {latestPlan && (
+            <div className="stack">
+              <div className="ai-summary-block">
+                <div className="ai-step-main">
+                  <p className="ai-subhead" style={{ marginBottom: 0 }}>
+                    Investigation plan (v{latestPlan.version})
+                  </p>
+                  <span className="badge subtle">{humanize(latestPlan.status)}</span>
+                </div>
+                <p className="small">{latestPlan.objective}</p>
+                <p className="muted small">{latestPlan.strategy}</p>
+                {latestPlan.revision_reason && (
+                  <p className="small warning">
+                    Revision reason: {latestPlan.revision_reason}
+                  </p>
+                )}
+              </div>
+
+              {planTasks.length > 0 && (
+                <div className="ai-specialist-grid">
+                  {planTasks.map((task) => (
+                    <div key={task.id} className="kb-citation-card">
+                      <div className="ai-step-main">
+                        <span className="badge subtle mono">{task.assigned_agent}</span>
+                        <span
+                          className={`badge ${task.status === "completed" ? "sla-met" : "sla-breached"}`}
+                        >
+                          {task.status}
+                        </span>
+                        {task.output && (
+                          <span className="muted small mono">
+                            {Math.round(task.output.confidence * 100)}%
+                          </span>
+                        )}
+                      </div>
+                      <strong className="small">{task.title}</strong>
+                      {task.output ? (
+                        <>
+                          <p className="small">{task.output.hypothesis}</p>
+                          {task.output.findings.length > 0 && (
+                            <ul className="ai-bullet-list">
+                              {task.output.findings.map((f) => (
+                                <li key={f}>{f}</li>
+                              ))}
+                            </ul>
+                          )}
+                          {task.output.supportingCitations.length > 0 && (
+                            <div className="ai-chip-row">
+                              {task.output.supportingCitations.map((c) => (
+                                <span key={c} className="ai-chip mono">
+                                  {c}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        task.error && <p className="danger small">{task.error}</p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {triage && (
             <div className="ai-triage-body">
               <div className="ai-chip-row">
@@ -207,7 +362,7 @@ export function AiInvestigationPanel({
                 <span className="badge subtle">Category: {triage.categoryKey}</span>
                 <span className="badge subtle">Priority: {triage.prioritySuggestion}</span>
                 <span className="badge subtle">
-                  Confidence: {Math.round(triage.confidence * 100)}%
+                  Triage confidence: {Math.round(triage.confidence * 100)}%
                 </span>
               </div>
 
@@ -251,19 +406,6 @@ export function AiInvestigationPanel({
                     </ul>
                   </div>
                 )}
-
-                {triage.recommendedNextAgents.length > 0 && (
-                  <div>
-                    <p className="ai-subhead">Recommended next agents</p>
-                    <div className="ai-chip-row">
-                      {triage.recommendedNextAgents.map((agent) => (
-                        <span key={agent} className="ai-chip mono">
-                          {agent}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                )}
               </div>
 
               {citations.length > 0 && (
@@ -275,7 +417,9 @@ export function AiInvestigationPanel({
                         <div className="ai-step-main">
                           <span className="badge subtle mono">{item.citationKey}</span>
                           <strong>{item.documentTitle}</strong>
-                          {item.sectionTitle && <span className="muted small">/ {item.sectionTitle}</span>}
+                          {item.sectionTitle && (
+                            <span className="muted small">/ {item.sectionTitle}</span>
+                          )}
                           <span className="badge subtle">{humanize(item.sourceType)}</span>
                           <span className="muted small mono">v{item.documentVersion}</span>
                         </div>
@@ -306,7 +450,10 @@ export function AiInvestigationPanel({
                       <div className="ai-step-main">
                         <span className="mono small">#{step.step_index + 1}</span>
                         <strong>{step.node_name}</strong>
-                        <span className={`badge ${step.status === "completed" ? "sla-met" : "sla-breached"}`}>
+                        <span className="badge subtle mono">{step.agent_key}</span>
+                        <span
+                          className={`badge ${step.status === "completed" ? "sla-met" : "sla-breached"}`}
+                        >
                           {step.status}
                         </span>
                       </div>
