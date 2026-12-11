@@ -1967,6 +1967,92 @@ async function main() {
       }
     }
 
+    const aiMemoriesTable = await client.query<{ exists: string | null }>(
+      "select to_regclass('ai.ai_memories')::text as exists",
+    );
+    if (aiMemoriesTable.rows[0]?.exists) {
+      const seedMemories = [
+        {
+          tenantId: acme,
+          layer: "semantic",
+          memoryKey: "seed:apex-checkout-db-topology",
+          title: "Checkout API PostgreSQL Pool & PgBouncer Topology",
+          summary:
+            "Production checkout-api connects to Neon PostgreSQL via PgBouncer in transaction pooling mode (max_client_conn=400, default_pool_size=25). Long idle-in-transaction sessions exhaust the pool within 60 seconds and trigger HTTP 504 timeouts.",
+          content: {
+            service: "checkout-api",
+            dependencies: ["pgbouncer-prod", "postgres-primary", "redis-session"],
+            verifiedFacts: [
+              "PgBouncer pool size is 25 per database role",
+              "Checkout queries above 10s usually correlate with unindexed lock waits or leaked transactions",
+            ],
+          },
+          tags: ["postgres", "pgbouncer", "checkout-api", "latency"],
+          confidence: 0.95,
+          sourceAgent: "semantic_curated",
+        },
+        {
+          tenantId: acme,
+          layer: "episodic",
+          memoryKey: "seed:apex-past-pool-incident",
+          title: "Prior Incident: Checkout API 12s Latency Resolved by Fixing Transaction Leak",
+          summary:
+            "In October 2026, checkout-api experienced 10-15s response times and 504 timeouts after a release opened a DB transaction around an external payment webhook call. Terminating leaked idle-in-transaction connections and moving the webhook outside the transaction restored p95 latency to 180ms.",
+          content: {
+            rootCause: "Idle-in-transaction connections holding PgBouncer slots during external HTTP calls",
+            resolutionOutcome: "Moved external webhook call outside transaction and tuned idle_in_transaction_session_timeout=30s",
+            failedApproaches: ["Restarting API pods alone only masked the exhaustion for 4 minutes"],
+          },
+          tags: ["latency", "timeout", "postgres", "episodic"],
+          confidence: 0.92,
+          sourceAgent: "diagnosis_agent",
+        },
+        {
+          tenantId: globex,
+          layer: "semantic",
+          memoryKey: "seed:nexus-wms-mqtt-topology",
+          title: "Laem Chabang Warehouse MQTT & ERP Sync Architecture",
+          summary:
+            "Handheld barcode scanners publish pick events to the Laem Chabang MQTT broker (TLS port 8883), which bridges into the ERP inventory sync worker with a 5-minute dead-letter retry policy.",
+          content: {
+            service: "wms-gateway",
+            dependencies: ["mqtt-broker-lcb", "erp-sync-worker"],
+            verifiedFacts: ["Port 8883 TLS certificate rotates every 90 days"],
+          },
+          tags: ["warehouse", "mqtt", "erp", "scanner"],
+          confidence: 0.94,
+          sourceAgent: "semantic_curated",
+        },
+      ];
+
+      for (const mem of seedMemories) {
+        await client.query(
+          `insert into ai.ai_memories
+            (tenant_id, memory_layer, memory_key, title, summary, content, tags, confidence, source_agent)
+           values ($1, $2::ai.memory_layer, $3, $4, $5, $6, $7, $8, $9)
+           on conflict (tenant_id, memory_key) where memory_key is not null
+           do update set
+             title = excluded.title,
+             summary = excluded.summary,
+             content = excluded.content,
+             tags = excluded.tags,
+             confidence = excluded.confidence,
+             updated_at = now()`,
+          [
+            mem.tenantId,
+            mem.layer,
+            mem.memoryKey,
+            mem.title,
+            mem.summary,
+            JSON.stringify(mem.content),
+            mem.tags,
+            mem.confidence,
+            mem.sourceAgent,
+          ],
+        );
+      }
+    }
+
     await client.query("commit");
     console.log("seeded Apex Cloud Systems and Nexus Global Logistics");
   } catch (error) {

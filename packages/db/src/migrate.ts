@@ -61,6 +61,12 @@ async function main() {
       if (evalTable.rows[0]?.exists) {
         await client.query(`revoke delete on ai.ai_evaluations from ${role}`);
       }
+      const messagesTable = await client.query<{ exists: string | null }>(
+        "select to_regclass('ai.ai_messages')::text as exists",
+      );
+      if (messagesTable.rows[0]?.exists) {
+        await client.query(`revoke update, delete on ai.ai_messages from ${role}`);
+      }
     }
     console.log(`granted privileges to ${role}`);
   } finally {
