@@ -12,6 +12,7 @@
     "db:role": "pnpm --filter @opspilot/db role",
     "db:migrate": "pnpm --filter @opspilot/db migrate",
     "db:seed": "pnpm --filter @opspilot/db seed",
+    "eval:benchmark": "pnpm --filter @opspilot/api exec tsx ../../evaluations/run-benchmark.ts",
     "verify:smtp": "pnpm --filter @opspilot/api verify:smtp"
   },
   "dependencies": {

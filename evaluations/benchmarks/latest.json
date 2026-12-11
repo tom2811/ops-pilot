@@ -1,0 +1,19 @@
+{
+  "generatedAt": "2026-12-11T15:52:20.875Z",
+  "incidentCount": 36,
+  "runbookCount": 11,
+  "rag": {
+    "evaluatedIncidents": 34,
+    "topK": 3,
+    "meanRecallAt3": 1,
+    "meanPrecisionAt3": 0.402,
+    "hitRateAt3": 1
+  },
+  "agents": {
+    "completionRate": 1,
+    "diagnosisMatchRate": 1,
+    "citationAccuracy": 1,
+    "avgTokensPerInvestigation": 1500,
+    "totalBenchmarkDurationMs": 983
+  }
+}
