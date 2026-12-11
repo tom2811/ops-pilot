@@ -42,7 +42,7 @@ export const triageResultSchema = z.object({
 export type TriageResult = z.infer<typeof triageResultSchema>;
 
 export const evidenceItemSchema = z.object({
-  sourceType: z.enum(["ticket", "comment", "attachment", "rag_doc", "tool_output"]),
+  sourceType: z.enum(["ticket", "comment", "attachment", "rag_doc", "tool_output", "memory"]),
   sourceId: z.string().min(1),
   excerpt: z.string().min(1).max(1000),
   relevanceNote: z.string().min(1).max(400),
@@ -197,3 +197,118 @@ export const evaluationResultSchema = z.object({
   feedback: z.string().min(1).max(1200),
 });
 export type EvaluationResult = z.infer<typeof evaluationResultSchema>;
+
+export const memoryLayerSchema = z.enum(["working", "episodic", "semantic"]);
+export type MemoryLayer = z.infer<typeof memoryLayerSchema>;
+
+export const memoryRecordSchema = z.object({
+  id: z.string().min(1),
+  layer: memoryLayerSchema,
+  memoryKey: z.string().nullable().default(null),
+  title: z.string().min(1).max(240),
+  summary: z.string().min(1).max(2000),
+  content: z.record(z.unknown()).default({}),
+  tags: z.array(z.string().min(1).max(80)).default([]),
+  confidence: z.number().min(0).max(1).default(0.8),
+  sourceAgent: z.string().nullable().default(null),
+  relevanceScore: z.number().nonnegative().optional(),
+});
+export type MemoryRecord = z.infer<typeof memoryRecordSchema>;
+
+export const workingMemorySnapshotSchema = z.object({
+  runId: z.string().min(1),
+  ticketId: z.string().min(1),
+  incidentSubject: z.string(),
+  planVersion: z.number().int().nonnegative(),
+  currentObjective: z.string().nullable(),
+  activeHypotheses: z.array(z.string()).default([]),
+  pendingTasks: z.array(z.string()).default([]),
+  completedTasks: z.array(z.string()).default([]),
+  keyEvidenceCount: z.number().int().nonnegative().default(0),
+});
+export type WorkingMemorySnapshot = z.infer<typeof workingMemorySnapshotSchema>;
+
+export const episodicWritebackSchema = z.object({
+  memoryKey: z.string().min(1).max(180),
+  title: z.string().min(1).max(240),
+  summary: z.string().min(1).max(2000),
+  content: z.object({
+    ticketNumber: z.string(),
+    rootCause: z.string(),
+    verdict: evaluationVerdictSchema.nullable(),
+    confidence: z.number().min(0).max(1),
+    recommendedActions: z.array(z.string()).default([]),
+    failedApproaches: z.array(z.string()).default([]),
+    specialistHypotheses: z.array(z.string()).default([]),
+  }),
+  tags: z.array(z.string().min(1).max(80)).max(12).default([]),
+  confidence: z.number().min(0).max(1),
+  sourceAgent: z.string().min(1).max(80),
+});
+export type EpisodicWriteback = z.infer<typeof episodicWritebackSchema>;
+
+export const a2aTaskStatusSchema = z.enum([
+  "queued",
+  "running",
+  "completed",
+  "failed",
+  "timed_out",
+  "cancelled",
+]);
+export type A2ATaskStatus = z.infer<typeof a2aTaskStatusSchema>;
+
+export const a2aMessageTypeSchema = z.enum([
+  "task_request",
+  "task_result",
+  "task_error",
+  "plan_revision",
+  "evaluation_feedback",
+]);
+export type A2AMessageType = z.infer<typeof a2aMessageTypeSchema>;
+
+export const a2aConstraintsSchema = z.object({
+  maxTokens: z.number().int().positive().default(1200),
+  timeoutMs: z.number().int().positive().default(30_000),
+  allowedTools: z.array(z.string().min(1).max(80)).default([]),
+});
+export type A2AConstraints = z.infer<typeof a2aConstraintsSchema>;
+
+export const a2aTaskRecordSchema = z.object({
+  id: z.string().min(1),
+  runId: z.string().min(1),
+  tenantId: z.string().min(1),
+  correlationId: z.string().min(1).max(120),
+  idempotencyKey: z.string().min(1).max(180),
+  taskType: z.string().min(1).max(80),
+  senderAgent: z.string().min(1).max(80),
+  recipientAgent: z.string().min(1).max(80),
+  status: a2aTaskStatusSchema,
+  payload: z.record(z.unknown()).default({}),
+  constraints: a2aConstraintsSchema,
+  result: z.record(z.unknown()).nullable().default(null),
+  error: z.string().nullable().default(null),
+  attemptCount: z.number().int().positive().default(1),
+  deadlineAt: z.string().nullable().default(null),
+  startedAt: z.string().nullable().default(null),
+  completedAt: z.string().nullable().default(null),
+});
+export type A2ATaskRecord = z.infer<typeof a2aTaskRecordSchema>;
+
+export const a2aMessageEnvelopeSchema = z.object({
+  id: z.string().min(1),
+  runId: z.string().min(1),
+  tenantId: z.string().min(1),
+  taskId: z.string().min(1).nullable().default(null),
+  correlationId: z.string().min(1).max(120),
+  idempotencyKey: z.string().min(1).max(180),
+  messageType: a2aMessageTypeSchema,
+  senderAgent: z.string().min(1).max(80),
+  recipientAgent: z.string().min(1).max(80),
+  payload: z.record(z.unknown()).default({}),
+  constraints: a2aConstraintsSchema.optional(),
+  resultStatus: z.string().nullable().default(null),
+  authSignature: z.string().min(16),
+  deadlineAt: z.string().nullable().default(null),
+  createdAt: z.string(),
+});
+export type A2AMessageEnvelope = z.infer<typeof a2aMessageEnvelopeSchema>;

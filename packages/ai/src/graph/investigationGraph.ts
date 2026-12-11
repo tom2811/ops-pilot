@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
+import { A2ABus } from "../a2a/protocol.js";
 import {
   buildDiagnosisMessages,
   DIAGNOSIS_AGENT_KEY,
@@ -30,24 +31,30 @@ import {
   TRIAGE_PROMPT_VERSION,
 } from "../agents/triage.js";
 import type { LLMProvider } from "../llm/provider.js";
+import { buildEpisodicWriteback, buildWorkingMemorySnapshot } from "../memory/manager.js";
 import { buildKnowledgeQueryFromTriage, type RetrievedChunk } from "../rag/retrieval.js";
 import {
   executionBudgetSchema,
   incidentSnapshotSchema,
+  type A2AMessageEnvelope,
+  type A2ATaskRecord,
   type AiRunStatus,
   type DiagnosisResult,
+  type EpisodicWriteback,
   type EvaluationResult,
   type EvidenceItem,
   type ExecutionBudget,
   type IncidentContext,
   type IncidentSnapshot,
   type InvestigationPlan,
+  type MemoryRecord,
   type ModelUsageRecord,
   type SpecialistFinding,
   type StepRecord,
   type TenantTaxonomy,
   type ToolExecutionRecord,
   type TriageResult,
+  type WorkingMemorySnapshot,
 } from "../schemas.js";
 
 const KNOWLEDGE_AGENT_KEY = "knowledge_retrieval";
@@ -74,6 +81,18 @@ const MultiAgentAnnotation = Annotation.Root({
   retrievedKnowledge: Annotation<RetrievedChunk[]>({
     reducer: (_l, r) => r,
     default: () => [],
+  }),
+  retrievedMemories: Annotation<MemoryRecord[]>({
+    reducer: (_l, r) => r,
+    default: () => [],
+  }),
+  workingMemory: Annotation<WorkingMemorySnapshot | null>({
+    reducer: (_l, r) => r,
+    default: () => null,
+  }),
+  episodicWriteback: Annotation<EpisodicWriteback | null>({
+    reducer: (_l, r) => r,
+    default: () => null,
   }),
   plans: Annotation<InvestigationPlan[]>({
     reducer: (l, r) => l.concat(r),
@@ -141,6 +160,13 @@ export type MultiAgentDependencies = {
     query: string;
     topK: number;
   }) => Promise<RetrievedChunk[]>;
+  recallMemories?: (input: {
+    tenantId: string;
+    query: string;
+    layers: ("episodic" | "semantic")[];
+    topK: number;
+  }) => Promise<MemoryRecord[]>;
+  a2aSecret?: string;
 };
 
 export type RunMultiAgentInput = {
@@ -157,10 +183,15 @@ export type RunMultiAgentOutput = {
   currentNode: string;
   triage: TriageResult | null;
   retrievedKnowledge: RetrievedChunk[];
+  retrievedMemories: MemoryRecord[];
+  workingMemory: WorkingMemorySnapshot | null;
+  episodicWriteback: EpisodicWriteback | null;
   plans: InvestigationPlan[];
   specialistFindings: SpecialistFinding[];
   diagnosis: DiagnosisResult | null;
   evaluations: EvaluationResult[];
+  a2aTasks: A2ATaskRecord[];
+  a2aMessages: A2AMessageEnvelope[];
   evidence: EvidenceItem[];
   budget: ExecutionBudget;
   steps: StepRecord[];
@@ -183,7 +214,7 @@ function budgetExceeded(budget: ExecutionBudget): string | null {
   return null;
 }
 
-function buildMultiAgentGraph(deps: MultiAgentDependencies) {
+function buildMultiAgentGraph(deps: MultiAgentDependencies, a2aBus: A2ABus) {
   const fetchIncidentContext = async (state: MultiAgentState): Promise<Partial<MultiAgentState>> => {
     const started = Date.now();
     const stepIndex = state.steps.length;
@@ -382,91 +413,132 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies) {
     const started = Date.now();
     const stepIndex = state.steps.length;
     const nextBudget: ExecutionBudget = { ...state.budget, stepsUsed: state.budget.stepsUsed + 1 };
-    if (!deps.searchKnowledgeBase || !state.incident) {
+    if ((!deps.searchKnowledgeBase && !deps.recallMemories) || !state.incident) {
       return { currentNode: "retrieve_knowledge", budget: nextBudget };
     }
 
     const query = buildKnowledgeQueryFromTriage(state.incident, state.triage);
-    const req = { tenantId: state.tenantId, query, topK: 5 };
-    const requestHash = hashPayload(req);
-    try {
-      const chunks = await deps.searchKnowledgeBase(req);
-      const durationMs = Date.now() - started;
-      const evidence: EvidenceItem[] = chunks.map((chunk) => ({
-        sourceType: "rag_doc",
-        sourceId: chunk.documentId,
-        excerpt: `[${chunk.citationKey}] ${chunk.documentTitle}: ${chunk.content.slice(0, 320)}`,
-        relevanceNote: `Hybrid RAG match (score ${chunk.fusedScore.toFixed(4)})`,
-        collectedBy: KNOWLEDGE_AGENT_KEY,
-      }));
-      const summary = {
-        query,
-        hitCount: chunks.length,
-        citations: chunks.map((c) => `${c.citationKey}: ${c.documentTitle}`),
-      };
-      return {
-        currentNode: "retrieve_knowledge",
-        retrievedKnowledge: chunks,
-        evidence,
-        budget: nextBudget,
-        toolExecutions: [
-          {
-            toolName: "search_knowledge_base",
-            requestHash,
-            status: "completed",
-            latencyMs: durationMs,
-            outputSummary: summary,
-            error: null,
+    const toolExecutions: ToolExecutionRecord[] = [];
+    const evidence: EvidenceItem[] = [];
+    let chunks: RetrievedChunk[] = [];
+    let memories: MemoryRecord[] = [];
+    let kbFailed: string | null = null;
+
+    if (deps.searchKnowledgeBase) {
+      const kbStarted = Date.now();
+      const req = { tenantId: state.tenantId, query, topK: 5 };
+      const requestHash = hashPayload(req);
+      try {
+        chunks = await deps.searchKnowledgeBase(req);
+        const kbDurationMs = Date.now() - kbStarted;
+        for (const chunk of chunks) {
+          evidence.push({
+            sourceType: "rag_doc",
+            sourceId: chunk.documentId,
+            excerpt: `[${chunk.citationKey}] ${chunk.documentTitle}: ${chunk.content.slice(0, 320)}`,
+            relevanceNote: `Hybrid RAG match (score ${chunk.fusedScore.toFixed(4)})`,
+            collectedBy: KNOWLEDGE_AGENT_KEY,
+          });
+        }
+        toolExecutions.push({
+          toolName: "search_knowledge_base",
+          requestHash,
+          status: "completed",
+          latencyMs: kbDurationMs,
+          outputSummary: {
+            query,
+            hitCount: chunks.length,
+            citations: chunks.map((c) => `${c.citationKey}: ${c.documentTitle}`),
           },
-        ],
-        steps: [
-          {
-            stepIndex,
-            agentKey: KNOWLEDGE_AGENT_KEY,
-            nodeName: "retrieve_knowledge",
-            status: "completed",
-            inputSummary: { query, topK: 5 },
-            outputPayload: summary,
-            durationMs,
-            inputTokens: 0,
-            outputTokens: 0,
-            error: null,
-          },
-        ],
-      };
-    } catch (caught) {
-      const durationMs = Date.now() - started;
-      const message = caught instanceof Error ? caught.message : String(caught);
-      return {
-        currentNode: "retrieve_knowledge",
-        retrievedKnowledge: [],
-        budget: nextBudget,
-        toolExecutions: [
-          {
-            toolName: "search_knowledge_base",
-            requestHash,
-            status: "failed",
-            latencyMs: durationMs,
-            outputSummary: null,
-            error: message,
-          },
-        ],
-        steps: [
-          {
-            stepIndex,
-            agentKey: KNOWLEDGE_AGENT_KEY,
-            nodeName: "retrieve_knowledge",
-            status: "failed",
-            inputSummary: { query, topK: 5 },
-            outputPayload: null,
-            durationMs,
-            inputTokens: 0,
-            outputTokens: 0,
-            error: message,
-          },
-        ],
-      };
+          error: null,
+        });
+      } catch (caught) {
+        kbFailed = caught instanceof Error ? caught.message : String(caught);
+        toolExecutions.push({
+          toolName: "search_knowledge_base",
+          requestHash,
+          status: "failed",
+          latencyMs: Date.now() - kbStarted,
+          outputSummary: null,
+          error: kbFailed,
+        });
+      }
     }
+
+    if (deps.recallMemories) {
+      const memStarted = Date.now();
+      const memReq = {
+        tenantId: state.tenantId,
+        query,
+        layers: ["episodic", "semantic"] as ("episodic" | "semantic")[],
+        topK: 5,
+      };
+      const memHash = hashPayload(memReq);
+      try {
+        memories = await deps.recallMemories(memReq);
+        for (const mem of memories) {
+          evidence.push({
+            sourceType: "memory",
+            sourceId: mem.id,
+            excerpt: `[${mem.layer.toUpperCase()}] ${mem.title}: ${mem.summary.slice(0, 300)}`,
+            relevanceNote: `Recalled ${mem.layer} memory (conf ${mem.confidence.toFixed(2)})`,
+            collectedBy: KNOWLEDGE_AGENT_KEY,
+          });
+        }
+        toolExecutions.push({
+          toolName: "recall_memories",
+          requestHash: memHash,
+          status: "completed",
+          latencyMs: Date.now() - memStarted,
+          outputSummary: {
+            query,
+            memoryCount: memories.length,
+            layers: memories.map((m) => m.layer),
+          },
+          error: null,
+        });
+      } catch (caught) {
+        const memErr = caught instanceof Error ? caught.message : String(caught);
+        toolExecutions.push({
+          toolName: "recall_memories",
+          requestHash: memHash,
+          status: "failed",
+          latencyMs: Date.now() - memStarted,
+          outputSummary: null,
+          error: memErr,
+        });
+      }
+    }
+
+    const durationMs = Date.now() - started;
+    const summary = {
+      query,
+      hitCount: chunks.length,
+      memoryCount: memories.length,
+      citations: chunks.map((c) => `${c.citationKey}: ${c.documentTitle}`),
+    };
+    return {
+      currentNode: "retrieve_knowledge",
+      retrievedKnowledge: chunks,
+      retrievedMemories: memories,
+      evidence,
+      budget: nextBudget,
+      toolExecutions,
+      steps: [
+        {
+          stepIndex,
+          agentKey: KNOWLEDGE_AGENT_KEY,
+          nodeName: "retrieve_knowledge",
+          status: kbFailed && memories.length === 0 ? "failed" : "completed",
+          inputSummary: { query, topK: 5 },
+          outputPayload: summary,
+          durationMs,
+          inputTokens: 0,
+          outputTokens: 0,
+          error: kbFailed && memories.length === 0 ? kbFailed : null,
+        },
+      ],
+    };
   };
 
   const planInvestigation = async (state: MultiAgentState): Promise<Partial<MultiAgentState>> => {
@@ -491,6 +563,7 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies) {
           incident: state.incident,
           triage: state.triage,
           knowledge: state.retrievedKnowledge,
+          memories: state.retrievedMemories,
           nextVersion,
           previousPlan,
           criticFeedback,
@@ -582,31 +655,61 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies) {
     const settled = await Promise.allSettled(
       activePlan.tasks.map(async (task, idx) => {
         const started = Date.now();
-        const completion = await deps.provider.complete({
-          messages: buildSpecialistMessages({
-            task,
-            incident: state.incident!,
-            triage: state.triage!,
-            knowledge: state.retrievedKnowledge,
-          }),
-          temperature: 0.1,
-          maxTokens: 1000,
-          timeoutMs: nextBudget.timeoutMs,
-          jsonMode: true,
+        const { task: a2aTask } = a2aBus.dispatchTask({
+          idempotencyKey: `${state.runId}:plan-v${activePlan.version}:${task.taskKey}`,
+          taskType: task.assignedAgent,
+          senderAgent: PLANNING_AGENT_KEY,
+          recipientAgent: task.assignedAgent,
+          payload: {
+            planVersion: activePlan.version,
+            taskKey: task.taskKey,
+            title: task.title,
+            instructions: task.instructions,
+          },
+          constraints: {
+            maxTokens: 1000,
+            timeoutMs: nextBudget.timeoutMs,
+            allowedTools: ["search_knowledge_base", "recall_memories"],
+          },
+          deadlineMs: nextBudget.timeoutMs,
         });
-        const finding = parseSpecialistOutput(
-          completion.text,
-          task,
-          activePlan.version,
-          state.retrievedKnowledge,
-        );
-        return {
-          idx,
-          task,
-          finding,
-          completion,
-          durationMs: Date.now() - started,
-        };
+        try {
+          const completion = await deps.provider.complete({
+            messages: buildSpecialistMessages({
+              task,
+              incident: state.incident!,
+              triage: state.triage!,
+              knowledge: state.retrievedKnowledge,
+            }),
+            temperature: 0.1,
+            maxTokens: 1000,
+            timeoutMs: nextBudget.timeoutMs,
+            jsonMode: true,
+          });
+          const finding = parseSpecialistOutput(
+            completion.text,
+            task,
+            activePlan.version,
+            state.retrievedKnowledge,
+          );
+          a2aBus.completeTask(a2aTask.id, {
+            hypothesis: finding.hypothesis,
+            confidence: finding.confidence,
+            findings: finding.findings,
+            supportingCitations: finding.supportingCitations,
+          });
+          return {
+            idx,
+            task,
+            finding,
+            completion,
+            durationMs: Date.now() - started,
+          };
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          a2aBus.failTask(a2aTask.id, errMsg, /timeout|abort/i.test(errMsg));
+          throw err;
+        }
       }),
     );
 
@@ -722,6 +825,7 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies) {
           incident: state.incident,
           triage: state.triage,
           knowledge: state.retrievedKnowledge,
+          memories: state.retrievedMemories,
           specialistFindings: state.specialistFindings,
           priorCritic: state.evaluations.at(-1) ?? null,
         }),
@@ -830,6 +934,22 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies) {
         nextBudget.revisionsUsed < nextBudget.maxRevisions &&
         nextBudget.stepsUsed + 3 <= nextBudget.maxSteps;
 
+      a2aBus.sendMessage({
+        idempotencyKey: `${state.runId}:eval-${iteration}`,
+        messageType: willRevise ? "plan_revision" : "evaluation_feedback",
+        senderAgent: EVALUATOR_AGENT_KEY,
+        recipientAgent: willRevise ? PLANNING_AGENT_KEY : DIAGNOSIS_AGENT_KEY,
+        payload: {
+          iteration,
+          verdict: evaluation.verdict,
+          confidence: evaluation.confidence,
+          evidenceSufficiency: evaluation.evidenceSufficiency,
+          missingChecks: evaluation.missingChecks,
+          feedback: evaluation.feedback,
+        },
+        resultStatus: evaluation.verdict,
+      });
+
       const updatedBudget: ExecutionBudget = {
         ...nextBudget,
         tokensUsed: nextBudget.tokensUsed + completion.inputTokens + completion.outputTokens,
@@ -899,10 +1019,33 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies) {
   const finalizeInvestigation = async (state: MultiAgentState): Promise<Partial<MultiAgentState>> => {
     const started = Date.now();
     const latestEval = state.evaluations.at(-1) ?? null;
+    const workingMemory = state.incident
+      ? buildWorkingMemorySnapshot({
+          runId: state.runId,
+          incident: state.incident,
+          plans: state.plans,
+          specialistFindings: state.specialistFindings,
+          evidence: state.evidence,
+        })
+      : null;
+    const episodicWriteback =
+      state.incident && state.diagnosis
+        ? buildEpisodicWriteback({
+            runId: state.runId,
+            incident: state.incident,
+            triage: state.triage,
+            diagnosis: state.diagnosis,
+            evaluations: state.evaluations,
+            specialistFindings: state.specialistFindings,
+          })
+        : null;
+
     return {
       currentNode: "finalize_investigation",
       status: "completed",
       error: null,
+      workingMemory,
+      episodicWriteback,
       steps: [
         {
           stepIndex: state.steps.length,
@@ -914,6 +1057,7 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies) {
             severity: state.triage?.severity ?? null,
             verdict: latestEval?.verdict ?? null,
             knowledgeHits: state.retrievedKnowledge.length,
+            memoryHits: state.retrievedMemories.length,
             specialistCount: state.specialistFindings.length,
           },
           durationMs: Date.now() - started,
@@ -996,7 +1140,13 @@ export async function runMultiAgentInvestigation(
   input: RunMultiAgentInput,
   deps: MultiAgentDependencies,
 ): Promise<RunMultiAgentOutput> {
-  const graph = buildMultiAgentGraph(deps);
+  const a2aBus = new A2ABus({
+    tenantId: input.tenantId,
+    runId: input.runId,
+    correlationId: input.correlationId,
+    secret: deps.a2aSecret ?? "opspilot-dev-a2a-secret",
+  });
+  const graph = buildMultiAgentGraph(deps, a2aBus);
   const budget = executionBudgetSchema.parse({
     maxSteps: 16,
     maxTokens: 28_000,
@@ -1016,15 +1166,22 @@ export async function runMultiAgentInvestigation(
     currentNode: "start",
   });
 
+  const a2aSnapshot = a2aBus.snapshot();
+
   return {
     status: finalState.status,
     currentNode: finalState.currentNode,
     triage: finalState.triage,
     retrievedKnowledge: finalState.retrievedKnowledge,
+    retrievedMemories: finalState.retrievedMemories,
+    workingMemory: finalState.workingMemory,
+    episodicWriteback: finalState.episodicWriteback,
     plans: finalState.plans,
     specialistFindings: finalState.specialistFindings,
     diagnosis: finalState.diagnosis,
     evaluations: finalState.evaluations,
+    a2aTasks: a2aSnapshot.tasks,
+    a2aMessages: a2aSnapshot.messages,
     evidence: finalState.evidence,
     budget: finalState.budget,
     steps: finalState.steps,

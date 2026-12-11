@@ -3,6 +3,8 @@ export * from "./llm/provider.js";
 export * from "./llm/embeddings.js";
 export * from "./rag/chunker.js";
 export * from "./rag/retrieval.js";
+export * from "./memory/manager.js";
+export * from "./a2a/protocol.js";
 export * from "./agents/triage.js";
 export * from "./agents/planner.js";
 export * from "./agents/specialists.js";
