@@ -44,6 +44,18 @@ async function main() {
     await client.query(`grant select, insert, update, delete on all tables in schema public to ${role}`);
     await client.query(`grant usage, select on all sequences in schema public to ${role}`);
     await client.query(`revoke update, delete on audit_log, ticket_status_history, ticket_assignment_history from ${role}`);
+
+    const aiSchema = await client.query(
+      "select 1 from information_schema.schemata where schema_name = 'ai'",
+    );
+    if ((aiSchema.rowCount ?? 0) > 0) {
+      await client.query(`grant usage on schema ai to ${role}`);
+      await client.query(`grant select, insert, update, delete on all tables in schema ai to ${role}`);
+      await client.query(`grant usage, select on all sequences in schema ai to ${role}`);
+      await client.query(
+        `revoke delete on ai.ai_run_steps, ai.ai_tool_executions, ai.ai_model_usage from ${role}`,
+      );
+    }
     console.log(`granted privileges to ${role}`);
   } finally {
     await client.end();
