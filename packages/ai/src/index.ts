@@ -1,5 +1,6 @@
 export * from "./schemas.js";
 export * from "./llm/provider.js";
+export * from "./llm/router.js";
 export * from "./llm/embeddings.js";
 export * from "./rag/chunker.js";
 export * from "./rag/retrieval.js";
@@ -10,5 +11,6 @@ export * from "./agents/planner.js";
 export * from "./agents/specialists.js";
 export * from "./agents/diagnosis.js";
 export * from "./agents/evaluator.js";
+export * from "./agents/resolution.js";
 export * from "./graph/triageGraph.js";
 export * from "./graph/investigationGraph.js";

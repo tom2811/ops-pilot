@@ -312,3 +312,30 @@ export const a2aMessageEnvelopeSchema = z.object({
   createdAt: z.string(),
 });
 export type A2AMessageEnvelope = z.infer<typeof a2aMessageEnvelopeSchema>;
+
+export const allowlistedActionTypeSchema = z.enum([
+  "update_ticket_priority",
+  "reassign_ticket_team",
+  "post_internal_note",
+  "post_public_reply",
+]);
+export type AllowlistedActionType = z.infer<typeof allowlistedActionTypeSchema>;
+
+export const actionRiskLevelSchema = z.enum(["low", "medium", "high"]);
+export type ActionRiskLevel = z.infer<typeof actionRiskLevelSchema>;
+
+export const proposedActionSchema = z.object({
+  actionType: allowlistedActionTypeSchema,
+  title: z.string().min(1).max(200),
+  rationale: z.string().min(1).max(1000),
+  riskLevel: actionRiskLevelSchema,
+  payload: z.record(z.unknown()),
+  supportingEvidence: z.array(z.string().min(1).max(300)).max(6).default([]),
+});
+export type ProposedAction = z.infer<typeof proposedActionSchema>;
+
+export const resolutionProposalSchema = z.object({
+  summary: z.string().min(1).max(1000),
+  actions: z.array(proposedActionSchema).max(3).default([]),
+});
+export type ResolutionProposal = z.infer<typeof resolutionProposalSchema>;

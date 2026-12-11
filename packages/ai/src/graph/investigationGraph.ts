@@ -20,6 +20,12 @@ import {
   PLANNING_AGENT_KEY,
 } from "../agents/planner.js";
 import {
+  buildResolutionMessages,
+  parseResolutionOutput,
+  RESOLUTION_AGENT_KEY,
+  RESOLUTION_PROMPT_VERSION,
+} from "../agents/resolution.js";
+import {
   buildSpecialistMessages,
   parseSpecialistOutput,
   SPECIALIST_PROMPT_VERSION,
@@ -31,6 +37,7 @@ import {
   TRIAGE_PROMPT_VERSION,
 } from "../agents/triage.js";
 import type { LLMProvider } from "../llm/provider.js";
+import type { ModelRouter } from "../llm/router.js";
 import { buildEpisodicWriteback, buildWorkingMemorySnapshot } from "../memory/manager.js";
 import { buildKnowledgeQueryFromTriage, type RetrievedChunk } from "../rag/retrieval.js";
 import {
@@ -49,6 +56,7 @@ import {
   type InvestigationPlan,
   type MemoryRecord,
   type ModelUsageRecord,
+  type ResolutionProposal,
   type SpecialistFinding,
   type StepRecord,
   type TenantTaxonomy,
@@ -110,6 +118,14 @@ const MultiAgentAnnotation = Annotation.Root({
     reducer: (l, r) => l.concat(r),
     default: () => [],
   }),
+  resolutionProposal: Annotation<ResolutionProposal | null>({
+    reducer: (_l, r) => r,
+    default: () => null,
+  }),
+  enableResolution: Annotation<boolean>({
+    reducer: (_l, r) => r,
+    default: () => false,
+  }),
   evidence: Annotation<EvidenceItem[]>({
     reducer: (l, r) => l.concat(r),
     default: () => [],
@@ -154,6 +170,7 @@ type MultiAgentState = typeof MultiAgentAnnotation.State;
 
 export type MultiAgentDependencies = {
   provider: LLMProvider;
+  providerRouter?: ModelRouter;
   fetchIncidentSnapshot: (input: { tenantId: string; ticketId: string }) => Promise<IncidentSnapshot>;
   searchKnowledgeBase?: (input: {
     tenantId: string;
@@ -175,6 +192,7 @@ export type RunMultiAgentInput = {
   tenantSlug: string;
   ticketId: string;
   correlationId: string;
+  enableResolution?: boolean;
   budget?: Partial<ExecutionBudget>;
 };
 
@@ -190,6 +208,7 @@ export type RunMultiAgentOutput = {
   specialistFindings: SpecialistFinding[];
   diagnosis: DiagnosisResult | null;
   evaluations: EvaluationResult[];
+  resolutionProposal: ResolutionProposal | null;
   a2aTasks: A2ATaskRecord[];
   a2aMessages: A2AMessageEnvelope[];
   evidence: EvidenceItem[];
@@ -215,6 +234,8 @@ function budgetExceeded(budget: ExecutionBudget): string | null {
 }
 
 function buildMultiAgentGraph(deps: MultiAgentDependencies, a2aBus: A2ABus) {
+  const providerFor = (agentKey: string): LLMProvider =>
+    deps.providerRouter ? deps.providerRouter.forAgent(agentKey) : deps.provider;
   const fetchIncidentContext = async (state: MultiAgentState): Promise<Partial<MultiAgentState>> => {
     const started = Date.now();
     const stepIndex = state.steps.length;
@@ -332,7 +353,7 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies, a2aBus: A2ABus) {
     }
 
     try {
-      const completion = await deps.provider.complete({
+      const completion = await providerFor(TRIAGE_AGENT_KEY).complete({
         messages: buildTriageMessages(state.incident, state.taxonomy),
         temperature: 0.1,
         maxTokens: 1200,
@@ -558,7 +579,7 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies, a2aBus: A2ABus) {
     const criticFeedback = state.evaluations.at(-1) ?? null;
 
     try {
-      const completion = await deps.provider.complete({
+      const completion = await providerFor(PLANNING_AGENT_KEY).complete({
         messages: buildPlannerMessages({
           incident: state.incident,
           triage: state.triage,
@@ -674,7 +695,7 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies, a2aBus: A2ABus) {
           deadlineMs: nextBudget.timeoutMs,
         });
         try {
-          const completion = await deps.provider.complete({
+          const completion = await providerFor(task.assignedAgent).complete({
             messages: buildSpecialistMessages({
               task,
               incident: state.incident!,
@@ -820,7 +841,7 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies, a2aBus: A2ABus) {
     }
 
     try {
-      const completion = await deps.provider.complete({
+      const completion = await providerFor(DIAGNOSIS_AGENT_KEY).complete({
         messages: buildDiagnosisMessages({
           incident: state.incident,
           triage: state.triage,
@@ -914,7 +935,7 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies, a2aBus: A2ABus) {
 
     const iteration = state.evaluations.length + 1;
     try {
-      const completion = await deps.provider.complete({
+      const completion = await providerFor(EVALUATOR_AGENT_KEY).complete({
         messages: buildEvaluatorMessages({
           iteration,
           incident: state.incident,
@@ -1016,6 +1037,122 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies, a2aBus: A2ABus) {
     }
   };
 
+  const proposeResolution = async (state: MultiAgentState): Promise<Partial<MultiAgentState>> => {
+    const started = Date.now();
+    const stepIndex = state.steps.length;
+    const nextBudget: ExecutionBudget = { ...state.budget, stepsUsed: state.budget.stepsUsed + 1 };
+    const over = budgetExceeded(nextBudget);
+    if (over) {
+      return { currentNode: "propose_resolution", status: "budget_exceeded", budget: nextBudget, error: over };
+    }
+    if (!state.incident || !state.taxonomy || !state.triage || !state.diagnosis) {
+      return { currentNode: "propose_resolution", budget: nextBudget };
+    }
+
+    const { task: resTask } = a2aBus.dispatchTask({
+      idempotencyKey: `${state.runId}:resolution-v1`,
+      taskType: "resolution_proposal",
+      senderAgent: DIAGNOSIS_AGENT_KEY,
+      recipientAgent: RESOLUTION_AGENT_KEY,
+      payload: {
+        rootCause: state.diagnosis.rootCause,
+        confidence: state.diagnosis.confidence,
+      },
+      constraints: {
+        maxTokens: 1000,
+        timeoutMs: nextBudget.timeoutMs,
+        allowedTools: ["propose_allowlisted_action"],
+      },
+      deadlineMs: nextBudget.timeoutMs,
+    });
+
+    try {
+      const completion = await providerFor(RESOLUTION_AGENT_KEY).complete({
+        messages: buildResolutionMessages({
+          incident: state.incident,
+          taxonomy: state.taxonomy,
+          triage: state.triage,
+          diagnosis: state.diagnosis,
+        }),
+        temperature: 0.1,
+        maxTokens: 1000,
+        timeoutMs: nextBudget.timeoutMs,
+        jsonMode: true,
+      });
+
+      const { proposal, rejectedActions } = parseResolutionOutput(completion.text, state.taxonomy);
+      a2aBus.completeTask(resTask.id, {
+        summary: proposal.summary,
+        proposedActionCount: proposal.actions.length,
+        rejectedActions,
+      });
+
+      const updatedBudget: ExecutionBudget = {
+        ...nextBudget,
+        tokensUsed: nextBudget.tokensUsed + completion.inputTokens + completion.outputTokens,
+      };
+      const usage: ModelUsageRecord = {
+        agentKey: RESOLUTION_AGENT_KEY,
+        provider: completion.provider,
+        model: completion.model,
+        promptVersion: RESOLUTION_PROMPT_VERSION,
+        inputTokens: completion.inputTokens,
+        outputTokens: completion.outputTokens,
+        latencyMs: completion.latencyMs,
+        estimatedCostUsd: completion.estimatedCostUsd,
+      };
+
+      return {
+        currentNode: "propose_resolution",
+        resolutionProposal: proposal,
+        budget: updatedBudget,
+        modelUsages: [usage],
+        steps: [
+          {
+            stepIndex,
+            agentKey: RESOLUTION_AGENT_KEY,
+            nodeName: "propose_resolution",
+            status: "completed",
+            inputSummary: { diagnosisConfidence: state.diagnosis.confidence },
+            outputPayload: {
+              summary: proposal.summary,
+              actionCount: proposal.actions.length,
+              actionTypes: proposal.actions.map((a) => a.actionType),
+              rejectedActions,
+            },
+            durationMs: Date.now() - started,
+            inputTokens: completion.inputTokens,
+            outputTokens: completion.outputTokens,
+            error: null,
+          },
+        ],
+      };
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : String(caught);
+      a2aBus.failTask(resTask.id, message);
+      // Resolution proposal failure should not discard a verified diagnosis; record failed step and continue
+      return {
+        currentNode: "propose_resolution",
+        resolutionProposal: null,
+        budget: nextBudget,
+        steps: [
+          {
+            stepIndex,
+            agentKey: RESOLUTION_AGENT_KEY,
+            nodeName: "propose_resolution",
+            status: "failed",
+            inputSummary: {},
+            outputPayload: null,
+            durationMs: Date.now() - started,
+            inputTokens: 0,
+            outputTokens: 0,
+            error: message,
+          },
+        ],
+      };
+    }
+  };
+
   const finalizeInvestigation = async (state: MultiAgentState): Promise<Partial<MultiAgentState>> => {
     const started = Date.now();
     const latestEval = state.evaluations.at(-1) ?? null;
@@ -1040,9 +1177,11 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies, a2aBus: A2ABus) {
           })
         : null;
 
+    const hasPendingApprovals = (state.resolutionProposal?.actions.length ?? 0) > 0;
+
     return {
       currentNode: "finalize_investigation",
-      status: "completed",
+      status: hasPendingApprovals ? "awaiting_approval" : "completed",
       error: null,
       workingMemory,
       episodicWriteback,
@@ -1059,6 +1198,7 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies, a2aBus: A2ABus) {
             knowledgeHits: state.retrievedKnowledge.length,
             memoryHits: state.retrievedMemories.length,
             specialistCount: state.specialistFindings.length,
+            proposedActionCount: state.resolutionProposal?.actions.length ?? 0,
           },
           durationMs: Date.now() - started,
           inputTokens: 0,
@@ -1083,12 +1223,12 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies, a2aBus: A2ABus) {
   const routeAfterEvaluate = (state: MultiAgentState): string => {
     if (state.status === "failed" || state.status === "budget_exceeded") return "handle_failure";
     const latest = state.evaluations.at(-1);
-    // Notice revisionsUsed was already incremented in evaluateDiagnosis iff we decided to revise
     const revisedNow =
       latest?.verdict === "revise" &&
       state.plans.length <= state.budget.revisionsUsed &&
       state.budget.tokensUsed < state.budget.maxTokens;
-    return revisedNow ? "plan_investigation" : "finalize_investigation";
+    if (revisedNow) return "plan_investigation";
+    return state.enableResolution ? "propose_resolution" : "finalize_investigation";
   };
 
   return new StateGraph(MultiAgentAnnotation)
@@ -1099,6 +1239,7 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies, a2aBus: A2ABus) {
     .addNode("execute_specialists", executeSpecialists)
     .addNode("synthesize_diagnosis", synthesizeDiagnosis)
     .addNode("evaluate_diagnosis", evaluateDiagnosis)
+    .addNode("propose_resolution", proposeResolution)
     .addNode("finalize_investigation", finalizeInvestigation)
     .addNode("handle_failure", handleFailure)
     .addEdge(START, "fetch_incident_context")
@@ -1128,6 +1269,11 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies, a2aBus: A2ABus) {
     })
     .addConditionalEdges("evaluate_diagnosis", routeAfterEvaluate, {
       plan_investigation: "plan_investigation",
+      propose_resolution: "propose_resolution",
+      finalize_investigation: "finalize_investigation",
+      handle_failure: "handle_failure",
+    })
+    .addConditionalEdges("propose_resolution", okOrFail("finalize_investigation"), {
       finalize_investigation: "finalize_investigation",
       handle_failure: "handle_failure",
     })
@@ -1148,7 +1294,7 @@ export async function runMultiAgentInvestigation(
   });
   const graph = buildMultiAgentGraph(deps, a2aBus);
   const budget = executionBudgetSchema.parse({
-    maxSteps: 16,
+    maxSteps: 18,
     maxTokens: 28_000,
     timeoutMs: 45_000,
     maxRevisions: 1,
@@ -1161,6 +1307,7 @@ export async function runMultiAgentInvestigation(
     tenantSlug: input.tenantSlug,
     ticketId: input.ticketId,
     correlationId: input.correlationId,
+    enableResolution: input.enableResolution ?? false,
     budget,
     status: "running",
     currentNode: "start",
@@ -1180,6 +1327,7 @@ export async function runMultiAgentInvestigation(
     specialistFindings: finalState.specialistFindings,
     diagnosis: finalState.diagnosis,
     evaluations: finalState.evaluations,
+    resolutionProposal: finalState.resolutionProposal,
     a2aTasks: a2aSnapshot.tasks,
     a2aMessages: a2aSnapshot.messages,
     evidence: finalState.evidence,
