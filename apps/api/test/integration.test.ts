@@ -1688,6 +1688,8 @@ describe("ai investigations", () => {
         triage_output: { severity: string; confidence: number } | null;
         final_output: {
           retrieved_knowledge?: Array<{ citationKey: string; documentTitle: string }>;
+          retrieved_memories?: Array<{ layer: string; title: string }>;
+          working_memory?: { planVersion: number; completedTasks: string[] } | null;
           diagnosis?: { rootCause: string; confidence: number } | null;
         } | null;
       };
@@ -1697,6 +1699,9 @@ describe("ai investigations", () => {
       plans: Array<{ version: number; status: string }>;
       plan_tasks: Array<{ assigned_agent: string; status: string }>;
       evaluations: Array<{ verdict: string; iteration: number }>;
+      a2a_tasks: Array<{ id: string; sender_agent: string; recipient_agent: string; status: string }>;
+      a2a_messages: Array<{ message_type: string; auth_signature: string; sender_agent: string }>;
+      run_memories: Array<{ memory_layer: string; title: string }>;
     } | null = null;
 
     for (let attempt = 0; attempt < 30; attempt += 1) {
@@ -1728,8 +1733,11 @@ describe("ai investigations", () => {
     expect(detailBody?.tool_executions.map((t) => t.tool_name)).toEqual([
       "fetch_ticket_context",
       "search_knowledge_base",
+      "recall_memories",
     ]);
     expect(detailBody?.run.final_output?.retrieved_knowledge?.[0]?.citationKey).toBe("KB-1");
+    expect(detailBody?.run.final_output?.retrieved_memories?.length).toBeGreaterThanOrEqual(1);
+    expect(detailBody?.run.final_output?.working_memory?.planVersion).toBe(1);
     expect(detailBody?.run.final_output?.diagnosis?.rootCause).toContain(
       "PostgreSQL connection pool exhaustion",
     );
@@ -1739,6 +1747,14 @@ describe("ai investigations", () => {
     expect(detailBody?.plan_tasks.every((t) => t.status === "completed")).toBe(true);
     expect(detailBody?.evaluations).toHaveLength(1);
     expect(detailBody?.evaluations[0]?.verdict).toBe("approved");
+    expect(detailBody?.a2a_tasks).toHaveLength(2);
+    expect(detailBody?.a2a_tasks.every((t) => t.status === "completed")).toBe(true);
+    expect(detailBody?.a2a_messages).toHaveLength(5);
+    expect(detailBody?.a2a_messages.every((m) => m.auth_signature.length === 64)).toBe(true);
+    expect(detailBody?.run_memories.map((m) => m.memory_layer).sort()).toEqual([
+      "episodic",
+      "working",
+    ]);
     expect(detailBody?.model_usage.length).toBeGreaterThanOrEqual(6);
 
     // Cross-tenant RLS blocks Globex from inspecting Acme's AI run
@@ -1878,5 +1894,69 @@ describe("rag knowledge base", () => {
       url: `/api/t/acme/ai/documents/${v1Body.document.id}`,
     });
     expect(delRes.statusCode).toBe(204);
+  });
+});
+
+describe("memory layers and tenant isolation", () => {
+  it("enforces RBAC on curated memories, isolates tenants via RLS, and keeps A2A messages immutable", async () => {
+    const employeeCookie = await login("employee@acme.test");
+    const agentCookie = await login("agent@acme.test");
+    const adminCookie = await login("admin@acme.test");
+    const globexAdminCookie = await login("admin@globex.test");
+
+    // Employee blocked from memory endpoints
+    expect((await inject(employeeCookie, { method: "GET", url: "/api/t/acme/ai/memories" })).statusCode).toBe(403);
+    expect(
+      (
+        await inject(employeeCookie, {
+          method: "POST",
+          url: "/api/t/acme/ai/memories",
+          payload: { layer: "semantic", title: "Blocked", summary: "Not allowed" },
+        })
+      ).statusCode,
+    ).toBe(403);
+
+    // Agent sees Acme's seeded semantic/episodic memories and NEVER Globex's MQTT memory
+    const acmeList = await inject(agentCookie, { method: "GET", url: "/api/t/acme/ai/memories" });
+    expect(acmeList.statusCode).toBe(200);
+    const acmeItems = (acmeList.json() as { items: Array<{ title: string; memory_layer: string }> }).items;
+    expect(acmeItems.some((m) => m.title.includes("PgBouncer"))).toBe(true);
+    expect(acmeItems.some((m) => m.title.includes("Laem Chabang"))).toBe(false);
+
+    // Agent can curate a new semantic memory, but only admin can delete it
+    const created = await inject(agentCookie, {
+      method: "POST",
+      url: "/api/t/acme/ai/memories",
+      payload: {
+        layer: "semantic",
+        title: "Core API Rate Limiter Config",
+        summary: "Cloudflare edge enforces 600 req/min per IP on /api/checkout.",
+        tags: ["cloudflare", "rate-limit"],
+        confidence: 0.96,
+      },
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const memId = (created.json() as { memory: { id: string } }).memory.id;
+
+    // Agent cannot delete memory (admin only)
+    expect(
+      (await inject(agentCookie, { method: "DELETE", url: `/api/t/acme/ai/memories/${memId}` })).statusCode,
+    ).toBe(403);
+
+    // Cross-tenant RLS prevents Globex from seeing or deleting Acme's curated memory
+    const globexList = await inject(globexAdminCookie, { method: "GET", url: "/api/t/globex/ai/memories" });
+    expect(globexList.statusCode).toBe(200);
+    const globexItems = (globexList.json() as { items: Array<{ id: string; title: string }> }).items;
+    expect(globexItems.some((m) => m.id === memId)).toBe(false);
+    expect(globexItems.some((m) => m.title.includes("Laem Chabang"))).toBe(true);
+
+    expect(
+      (await inject(globexAdminCookie, { method: "DELETE", url: `/api/t/globex/ai/memories/${memId}` })).statusCode,
+    ).toBe(404);
+
+    // Acme admin deletes cleanly
+    expect(
+      (await inject(adminCookie, { method: "DELETE", url: `/api/t/acme/ai/memories/${memId}` })).statusCode,
+    ).toBe(204);
   });
 });

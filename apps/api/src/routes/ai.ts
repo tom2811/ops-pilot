@@ -11,9 +11,29 @@ import {
   resolveAiProvider,
   startTicketInvestigation,
 } from "../domain/ai.js";
+import { resolveEmbeddingProvider } from "../domain/knowledge.js";
+import {
+  createCuratedMemory,
+  deleteTenantMemory,
+  listTenantMemories,
+} from "../domain/memory.js";
 
 const ticketParams = z.object({ tenantSlug: z.string().min(1), ticketId: z.string().uuid() });
 const runParams = z.object({ tenantSlug: z.string().min(1), runId: z.string().uuid() });
+const memoryParams = z.object({ tenantSlug: z.string().min(1), memoryId: z.string().uuid() });
+const listMemoriesQuery = z.object({
+  layer: z.enum(["working", "episodic", "semantic"]).optional(),
+  q: z.string().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+});
+const createMemoryBody = z.object({
+  layer: z.enum(["semantic", "episodic"]).default("semantic"),
+  title: z.string().trim().min(1).max(240),
+  summary: z.string().trim().min(1).max(2000),
+  content: z.record(z.unknown()).optional(),
+  tags: z.array(z.string().trim().min(1).max(60)).max(12).optional(),
+  confidence: z.number().min(0).max(1).optional(),
+});
 const startBody = z
   .object({
     idempotencyKey: z.string().trim().min(1).max(200).optional(),
@@ -93,5 +113,58 @@ export async function aiRoutes(
     if (role === "employee") forbidden("AI investigations require agent or administrator role");
     const { runId } = runParams.parse(req.params);
     return withTenant(tenantId, userId, (client) => getAiRunDetail(client, tenantId, runId));
+  });
+
+  app.get("/t/:tenantSlug/ai/memories", async (req) => {
+    const { userId, tenantId, role } = context(req);
+    if (role === "employee") forbidden("AI operational memory requires agent or administrator role");
+    const query = listMemoriesQuery.parse(req.query);
+    return withTenant(tenantId, userId, async (client) => {
+      const items = await listTenantMemories(client, {
+        tenantId,
+        layer: query.layer,
+        query: query.q,
+        limit: query.limit,
+      });
+      return { items };
+    });
+  });
+
+  app.post("/t/:tenantSlug/ai/memories", async (req, reply) => {
+    const { userId, tenantId, role } = context(req);
+    if (role === "employee") forbidden("AI operational memory requires agent or administrator role");
+    const body = createMemoryBody.parse(req.body);
+    const embeddingProvider = resolveEmbeddingProvider(options.embeddingProvider);
+    const memory = await withTenant(tenantId, userId, (client) =>
+      createCuratedMemory(client, {
+        tenantId,
+        userId,
+        role,
+        correlationId: req.correlationId,
+        layer: body.layer,
+        title: body.title,
+        summary: body.summary,
+        content: body.content,
+        tags: body.tags,
+        confidence: body.confidence,
+        embeddingProvider,
+      }),
+    );
+    return reply.status(201).send({ memory });
+  });
+
+  app.delete("/t/:tenantSlug/ai/memories/:memoryId", async (req, reply) => {
+    const { userId, tenantId, role } = context(req);
+    const { memoryId } = memoryParams.parse(req.params);
+    await withTenant(tenantId, userId, (client) =>
+      deleteTenantMemory(client, {
+        tenantId,
+        userId,
+        role,
+        memoryId,
+        correlationId: req.correlationId,
+      }),
+    );
+    return reply.status(204).send();
   });
 }

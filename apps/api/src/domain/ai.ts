@@ -4,18 +4,23 @@ import {
   createLLMProvider,
   runIncidentTriage,
   runMultiAgentInvestigation,
+  type A2AMessageEnvelope,
+  type A2ATaskRecord,
   type AiRunStatus,
   type DiagnosisResult,
   type EmbeddingProvider,
+  type EpisodicWriteback,
   type EvaluationResult,
   type ExecutionBudget,
   type IncidentSnapshot,
   type InvestigationPlan,
   type LLMProvider,
+  type MemoryRecord,
   type RunIncidentTriageOutput,
   type RunMultiAgentOutput,
   type SpecialistFinding,
   type TriageResult,
+  type WorkingMemorySnapshot,
 } from "@opspilot/ai";
 import { formatTicketNumber, type Role } from "@opspilot/core";
 import { writeAudit } from "../audit.js";
@@ -23,6 +28,12 @@ import { withTenant } from "../db.js";
 import { env } from "../env.js";
 import { AppError, forbidden, notFound } from "../errors.js";
 import { hybridSearchKnowledge, resolveEmbeddingProvider } from "./knowledge.js";
+import {
+  recallTenantMemories,
+  upsertEpisodicMemory,
+  upsertWorkingMemory,
+  type AiMemoryRow,
+} from "./memory.js";
 import { assertCanRead, loadTicket } from "./tickets.js";
 
 export type AiRunRow = {
@@ -124,6 +135,43 @@ export type AiEvaluationRow = {
   issues: string[];
   missing_checks: string[];
   feedback: string;
+  created_at: Date;
+};
+
+export type AiA2ATaskRow = {
+  id: string;
+  run_id: string;
+  correlation_id: string;
+  idempotency_key: string;
+  task_type: string;
+  sender_agent: string;
+  recipient_agent: string;
+  status: string;
+  payload: Record<string, unknown>;
+  constraints: Record<string, unknown>;
+  result: Record<string, unknown> | null;
+  error: string | null;
+  attempt_count: number;
+  deadline_at: Date | null;
+  started_at: Date | null;
+  completed_at: Date | null;
+  created_at: Date;
+};
+
+export type AiA2AMessageRow = {
+  id: string;
+  run_id: string;
+  task_id: string | null;
+  correlation_id: string;
+  idempotency_key: string;
+  message_type: string;
+  sender_agent: string;
+  recipient_agent: string;
+  payload: Record<string, unknown>;
+  constraints: Record<string, unknown>;
+  result_status: string | null;
+  auth_signature: string;
+  deadline_at: Date | null;
   created_at: Date;
 };
 
@@ -324,10 +372,15 @@ async function checkAiRateLimits(
 }
 
 type PersistableOutcome = RunIncidentTriageOutput & {
+  retrievedMemories?: MemoryRecord[];
+  workingMemory?: WorkingMemorySnapshot | null;
+  episodicWriteback?: EpisodicWriteback | null;
   plans?: InvestigationPlan[];
   specialistFindings?: SpecialistFinding[];
   diagnosis?: DiagnosisResult | null;
   evaluations?: EvaluationResult[];
+  a2aTasks?: A2ATaskRecord[];
+  a2aMessages?: A2AMessageEnvelope[];
 };
 
 async function persistRunOutcome(
@@ -337,6 +390,7 @@ async function persistRunOutcome(
   ticketId: string,
   correlationId: string,
   outcome: PersistableOutcome,
+  embeddingProvider?: EmbeddingProvider | null,
 ): Promise<void> {
   await withTenant(tenantId, userId, async (client) => {
     const stepIdByNode = new Map<string, string>();
@@ -370,7 +424,7 @@ async function persistRunOutcome(
 
     for (const tool of outcome.toolExecutions) {
       const linkedStepId =
-        tool.toolName === "search_knowledge_base"
+        tool.toolName === "search_knowledge_base" || tool.toolName === "recall_memories"
           ? (stepIdByNode.get("retrieve_knowledge") ?? null)
           : (stepIdByNode.get("fetch_incident_context") ?? null);
       await client.query(
@@ -479,11 +533,94 @@ async function persistRunOutcome(
       );
     }
 
+    const persistedTaskIds = new Map<string, string>();
+    for (const task of outcome.a2aTasks ?? []) {
+      const insertedTask = await client.query<{ id: string }>(
+        `insert into ai.ai_tasks
+          (tenant_id, id, run_id, correlation_id, idempotency_key, task_type, sender_agent,
+           recipient_agent, status, payload, constraints, result, error, attempt_count,
+           deadline_at, started_at, completed_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9::ai.a2a_task_status, $10, $11, $12, $13, $14, $15, $16, $17)
+         on conflict (tenant_id, idempotency_key) do nothing
+         returning id`,
+        [
+          tenantId,
+          task.id,
+          runId,
+          task.correlationId,
+          task.idempotencyKey,
+          task.taskType,
+          task.senderAgent,
+          task.recipientAgent,
+          task.status,
+          JSON.stringify(task.payload),
+          JSON.stringify(task.constraints),
+          task.result ? JSON.stringify(task.result) : null,
+          task.error,
+          task.attemptCount,
+          task.deadlineAt,
+          task.startedAt,
+          task.completedAt,
+        ],
+      );
+      if (insertedTask.rows[0]?.id) {
+        persistedTaskIds.set(task.id, insertedTask.rows[0].id);
+      }
+    }
+
+    for (const msg of outcome.a2aMessages ?? []) {
+      const linkedTaskId = msg.taskId ? (persistedTaskIds.get(msg.taskId) ?? null) : null;
+      await client.query(
+        `insert into ai.ai_messages
+          (tenant_id, id, run_id, task_id, correlation_id, idempotency_key, message_type,
+           sender_agent, recipient_agent, payload, constraints, result_status, auth_signature, deadline_at)
+         values ($1, $2, $3, $4, $5, $6, $7::ai.a2a_message_type, $8, $9, $10, $11, $12, $13, $14)
+         on conflict (tenant_id, idempotency_key) do nothing`,
+        [
+          tenantId,
+          msg.id,
+          runId,
+          linkedTaskId,
+          msg.correlationId,
+          msg.idempotencyKey,
+          msg.messageType,
+          msg.senderAgent,
+          msg.recipientAgent,
+          JSON.stringify(msg.payload),
+          JSON.stringify(msg.constraints ?? {}),
+          msg.resultStatus,
+          msg.authSignature,
+          msg.deadlineAt,
+        ],
+      );
+    }
+
+    if (outcome.workingMemory) {
+      await upsertWorkingMemory(client, {
+        tenantId,
+        runId,
+        ticketId,
+        snapshot: outcome.workingMemory,
+      });
+    }
+
+    if (outcome.status === "completed" && outcome.episodicWriteback) {
+      await upsertEpisodicMemory(client, {
+        tenantId,
+        runId,
+        ticketId,
+        episodic: outcome.episodicWriteback,
+        embeddingProvider,
+      });
+    }
+
     const finalOutput = outcome.triage
       ? {
           triage: outcome.triage,
           evidence: outcome.evidence,
           retrieved_knowledge: outcome.retrievedKnowledge,
+          retrieved_memories: outcome.retrievedMemories ?? [],
+          working_memory: outcome.workingMemory ?? null,
           plans,
           specialist_findings: findings,
           diagnosis: outcome.diagnosis ?? null,
@@ -630,6 +767,27 @@ export async function startTicketInvestigation(input: {
                 embeddingProvider,
               }),
             ),
+          recallMemories: ({
+            tenantId,
+            query,
+            layers,
+            topK,
+          }: {
+            tenantId: string;
+            query: string;
+            layers: ("episodic" | "semantic")[];
+            topK: number;
+          }) =>
+            withTenant(tenantId, input.userId, (client) =>
+              recallTenantMemories(client, {
+                tenantId,
+                query,
+                layers,
+                topK,
+                embeddingProvider,
+              }),
+            ),
+          a2aSecret: env.AI_A2A_SECRET ?? env.INBOUND_WEBHOOK_SECRET,
         };
         const runInput = {
           runId: run.id,
@@ -650,6 +808,7 @@ export async function startTicketInvestigation(input: {
           input.ticketId,
           input.correlationId,
           outcome,
+          embeddingProvider,
         );
       } catch (caught) {
         input.onBackgroundError?.(caught);
@@ -696,8 +855,22 @@ export async function getAiRunDetail(
   plans: AiPlanRow[];
   plan_tasks: AiPlanTaskRow[];
   evaluations: AiEvaluationRow[];
+  a2a_tasks: AiA2ATaskRow[];
+  a2a_messages: AiA2AMessageRow[];
+  run_memories: AiMemoryRow[];
 }> {
-  const [runRes, stepsRes, toolsRes, usageRes, plansRes, tasksRes, evalsRes] = await Promise.all([
+  const [
+    runRes,
+    stepsRes,
+    toolsRes,
+    usageRes,
+    plansRes,
+    tasksRes,
+    evalsRes,
+    a2aTasksRes,
+    a2aMsgsRes,
+    runMemRes,
+  ] = await Promise.all([
     client.query<AiRunRow>(`select * from ai.ai_runs where tenant_id = $1 and id = $2`, [
       tenantId,
       runId,
@@ -726,6 +899,23 @@ export async function getAiRunDetail(
       `select * from ai.ai_evaluations where tenant_id = $1 and run_id = $2 order by iteration asc`,
       [tenantId, runId],
     ),
+    client.query<AiA2ATaskRow>(
+      `select * from ai.ai_tasks where tenant_id = $1 and run_id = $2 order by created_at asc`,
+      [tenantId, runId],
+    ),
+    client.query<AiA2AMessageRow>(
+      `select * from ai.ai_messages where tenant_id = $1 and run_id = $2 order by created_at asc`,
+      [tenantId, runId],
+    ),
+    client.query<AiMemoryRow>(
+      `select id, tenant_id, memory_layer, scope_run_id, scope_ticket_id, memory_key,
+              title, summary, content, tags, confidence, source_agent, created_by,
+              expires_at, created_at, updated_at
+       from ai.ai_memories
+       where tenant_id = $1 and scope_run_id = $2
+       order by created_at asc`,
+      [tenantId, runId],
+    ),
   ]);
 
   const run = runRes.rows[0];
@@ -739,5 +929,8 @@ export async function getAiRunDetail(
     plans: plansRes.rows,
     plan_tasks: tasksRes.rows,
     evaluations: evalsRes.rows,
+    a2a_tasks: a2aTasksRes.rows,
+    a2a_messages: a2aMsgsRes.rows,
+    run_memories: runMemRes.rows,
   };
 }

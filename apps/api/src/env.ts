@@ -73,6 +73,10 @@ const envSchema = z.object({
   ),
   AI_MAX_RUNS_PER_HOUR: z.coerce.number().int().positive().default(10),
   AI_DAILY_TOKEN_CAP: z.coerce.number().int().positive().default(250_000),
+  AI_A2A_SECRET: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().min(16).optional(),
+  ),
 });
 
 export const env = envSchema.parse(process.env);
