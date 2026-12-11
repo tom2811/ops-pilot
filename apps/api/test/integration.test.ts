@@ -81,7 +81,7 @@ function inject(cookie: string | null, options: InjectOptions) {
 }
 
 beforeAll(async () => {
-  container = await new PostgreSqlContainer("postgres:17-alpine")
+  container = await new PostgreSqlContainer("pgvector/pgvector:pg17")
     .withDatabase("opspilot")
     .withUsername("postgres")
     .withPassword("opspilot")

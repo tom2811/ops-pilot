@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import pg from "pg";
 import {
   DEFAULT_NOTIFICATION_TEMPLATES,
@@ -1855,6 +1855,116 @@ async function main() {
           row.createdAt,
         ],
       );
+    }
+
+    const aiDocsTable = await client.query<{ exists: string | null }>(
+      "select to_regclass('ai.ai_documents')::text as exists",
+    );
+    if (aiDocsTable.rows[0]?.exists) {
+      const seedDocs = [
+        {
+          tenantId: acme,
+          uploadedBy: adminAcme,
+          sourceRef: "seed:apex-api-latency-runbook",
+          sourceType: "runbook",
+          title: "Production API Latency & PostgreSQL Pool Exhaustion Runbook",
+          metadata: { service: "checkout-api", team: "it-ops", tags: ["latency", "postgres", "504"] },
+          chunks: [
+            {
+              sectionTitle: "Symptoms & Initial Verification",
+              content:
+                "When production API requests take 10-15 seconds or return HTTP 504 timeouts, inspect application logs for 'pg pool exhausted' or 'waiting for client'. Check pg_stat_activity for idle-in-transaction sessions and long-running locks blocking checkout queries.",
+            },
+            {
+              sectionTitle: "Mitigation & Escalation",
+              content:
+                "Verify PgBouncer or connection pool max settings and recent deployments touching database transactions. Terminate leaked idle-in-transaction connections older than 5 minutes after capturing query fingerprints. Escalate to Database Operations if replication lag exceeds 5 seconds.",
+            },
+          ],
+        },
+        {
+          tenantId: acme,
+          uploadedBy: adminAcme,
+          sourceRef: "seed:apex-bgp-dwdm-runbook",
+          sourceType: "troubleshooting",
+          title: "Bangkok-Chiang Mai DWDM & BGP Flap Troubleshooting Guide",
+          metadata: { service: "core-backbone", team: "network", tags: ["bgp", "dwdm", "optics"] },
+          chunks: [
+            {
+              sectionTitle: "Optical Power & CRC Diagnostics",
+              content:
+                "On Sathorn to Chiang Mai Nimman DWDM circuits, check transceiver Rx optical power (threshold -18 dBm) and interface CRC error counters. Rising CRC errors with BGP hold-timer expirations indicate fiber attenuation or dirty patch panels.",
+            },
+            {
+              sectionTitle: "Failover Procedure",
+              content:
+                "Shift primary MPLS traffic to the secondary Korat protection path via local-preference adjustment before engaging the fiber carrier. Verify RTT drops below 25ms after failover.",
+            },
+          ],
+        },
+        {
+          tenantId: globex,
+          uploadedBy: adminGlobex,
+          sourceRef: "seed:nexus-wms-scanner-runbook",
+          sourceType: "runbook",
+          title: "Nexus Warehouse Scanner Gateway & ERP Sync Runbook",
+          metadata: { service: "wms-gateway", team: "it-ops", tags: ["warehouse", "erp", "scanner"] },
+          chunks: [
+            {
+              sectionTitle: "RF Scanner Sync Stalls",
+              content:
+                "If handheld barcode scanners at Laem Chabang warehouse queue offline or fail ERP inventory sync, verify MQTT broker bridge connectivity on port 8883 and inspect dead-letter queue depth in WMS sync service.",
+            },
+          ],
+        },
+      ];
+
+      await client.query(
+        "delete from ai.ai_documents where tenant_id in ($1, $2) and source_ref like 'seed:%'",
+        [acme, globex],
+      );
+
+      for (const doc of seedDocs) {
+        const fullContent = doc.chunks
+          .map((chunk) => `## ${chunk.sectionTitle}\n\n${chunk.content}`)
+          .join("\n\n");
+        const contentHash = createHash("sha256").update(fullContent).digest("hex");
+        const insertedDoc = await client.query<{ id: string }>(
+          `insert into ai.ai_documents
+            (tenant_id, title, source_type, source_ref, content, content_hash, version, status, metadata, uploaded_by)
+           values ($1, $2, $3, $4, $5, $6, 1, 'indexed', $7, $8)
+           returning id`,
+          [
+            doc.tenantId,
+            doc.title,
+            doc.sourceType,
+            doc.sourceRef,
+            fullContent,
+            contentHash,
+            JSON.stringify(doc.metadata),
+            doc.uploadedBy,
+          ],
+        );
+        const docId = insertedDoc.rows[0]!.id;
+        for (let idx = 0; idx < doc.chunks.length; idx += 1) {
+          const chunk = doc.chunks[idx]!;
+          const tokenCount = Math.ceil(chunk.content.split(/\s+/).length * 1.3);
+          await client.query(
+            `insert into ai.ai_document_chunks
+              (tenant_id, document_id, chunk_index, section_title, content, token_count, metadata)
+             values ($1, $2, $3, $4, $5, $6, $7)`,
+            [
+              doc.tenantId,
+              docId,
+              idx,
+              chunk.sectionTitle,
+              chunk.content,
+              tokenCount,
+              JSON.stringify(doc.metadata),
+            ],
+          );
+        }
+      }
     }
 
     await client.query("commit");
