@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, errorMessage, formatDate, humanize, patch } from "../api.js";
 import { useAuth } from "../auth.js";
-import { EmptyState, ErrorAlert, PageSkeleton } from "../components.js";
+import { EmptyState, ErrorAlert, PageHeader, PageSkeleton } from "../components.js";
 import type { AiAgentDefinition, AiDashboardMetrics } from "../types.js";
 
 export function AiDashboardPage() {
@@ -58,27 +58,29 @@ export function AiDashboardPage() {
   }
 
   return (
-    <div className="stack">
-      <div className="page-header">
-        <div>
-          <h1>AI Operations & Evaluation</h1>
-          <p className="muted">
-            Monitor multi-agent investigations, model usage, critic evaluations, and agent controls.
-          </p>
-        </div>
-        <div className="ai-panel-actions">
-          {[7, 30, 90].map((d) => (
-            <button
-              key={d}
-              type="button"
-              className={`button small ${days === d ? "" : "secondary"}`}
-              onClick={() => setDays(d)}
-            >
-              {d}d
-            </button>
-          ))}
-        </div>
-      </div>
+    <div className="stack-lg">
+      <PageHeader
+        eyebrow="Insights"
+        title="AI Operations & Evaluation"
+        actions={
+          <div className="ai-panel-actions">
+            {[7, 30, 90].map((d) => (
+              <button
+                key={d}
+                type="button"
+                className={`button small ${days === d ? "" : "secondary"}`}
+                onClick={() => setDays(d)}
+              >
+                {d}d
+              </button>
+            ))}
+          </div>
+        }
+      >
+        <p className="muted">
+          Monitor multi-agent investigations, model usage, critic evaluations, and agent controls.
+        </p>
+      </PageHeader>
 
       <ErrorAlert message={error} />
 
@@ -86,56 +88,52 @@ export function AiDashboardPage() {
         <PageSkeleton rows={5} cols={4} label="Loading AI telemetry" />
       ) : (
         <>
-          <div className="kpi-grid">
-            <div className="card kpi-card">
-              <span className="muted small">Investigations ({metrics.periodDays}d)</span>
+          <section className="stat-grid">
+            <div className="stat-card">
+              <span>Investigations ({metrics.periodDays}d)</span>
               <strong>{metrics.summary.total_runs}</strong>
-              <span className="muted small">
+              <small>
                 {metrics.summary.completed_runs} completed / {metrics.summary.awaiting_approval_runs}{" "}
                 awaiting approval
-              </span>
+              </small>
             </div>
-            <div className="card kpi-card">
-              <span className="muted small">Avg duration</span>
+            <div className="stat-card">
+              <span>Avg duration</span>
               <strong>{metrics.summary.avg_duration_ms.toLocaleString()} ms</strong>
-              <span className="muted small">
-                Avg LLM latency: {metrics.summary.avg_llm_latency_ms} ms
-              </span>
+              <small>Avg LLM latency: {metrics.summary.avg_llm_latency_ms} ms</small>
             </div>
-            <div className="card kpi-card">
-              <span className="muted small">Token usage</span>
+            <div className="stat-card">
+              <span>Token usage</span>
               <strong>{metrics.summary.total_tokens.toLocaleString()}</strong>
-              <span className="muted small mono">
-                Est. ${metrics.summary.estimated_cost_usd.toFixed(4)}
-              </span>
+              <small className="mono">Est. ${metrics.summary.estimated_cost_usd.toFixed(4)}</small>
             </div>
-            <div className="card kpi-card">
-              <span className="muted small">Human approvals</span>
+            <div className="stat-card">
+              <span>Human approvals</span>
               <strong>{metrics.summary.pending_approvals} pending</strong>
-              <span className="muted small">
+              <small>
                 {metrics.summary.executed_approvals} executed / {metrics.summary.rejected_approvals}{" "}
                 rejected
-              </span>
+              </small>
             </div>
-            <div className="card kpi-card">
-              <span className="muted small">RAG knowledge</span>
+            <div className="stat-card">
+              <span>RAG knowledge</span>
               <strong>{metrics.summary.indexed_documents} docs</strong>
-              <span className="muted small">
+              <small>
                 {metrics.summary.knowledge_chunks} chunks ({metrics.summary.embedded_chunks}{" "}
                 vectors)
-              </span>
+              </small>
             </div>
-            <div className="card kpi-card">
-              <span className="muted small">Operational memory</span>
+            <div className="stat-card">
+              <span>Operational memory</span>
               <strong>
                 {metrics.summary.memories.semantic + metrics.summary.memories.episodic} stored
               </strong>
-              <span className="muted small">
+              <small>
                 {metrics.summary.memories.semantic} semantic / {metrics.summary.memories.episodic}{" "}
                 episodic
-              </span>
+              </small>
             </div>
-          </div>
+          </section>
 
           <section className="card stack">
             <h2>Critic evaluation quality</h2>

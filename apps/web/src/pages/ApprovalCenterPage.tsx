@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, errorMessage, formatDate, humanize, post } from "../api.js";
-import { EmptyState, ErrorAlert, PageSkeleton } from "../components.js";
+import { EmptyState, ErrorAlert, PageHeader, PageSkeleton } from "../components.js";
 import type { AiApproval } from "../types.js";
 
 export function ApprovalCenterPage() {
@@ -48,31 +48,33 @@ export function ApprovalCenterPage() {
   }
 
   return (
-    <div className="stack">
-      <div className="page-header">
-        <div>
-          <h1>Approval Center</h1>
-          <p className="muted">
-            Review and authorize allowlisted AI resolution actions before they modify tickets.
-          </p>
-        </div>
-        <div className="ai-panel-actions">
-          <button
-            type="button"
-            className={`button small ${filter === "pending" ? "" : "secondary"}`}
-            onClick={() => setFilter("pending")}
-          >
-            Pending
-          </button>
-          <button
-            type="button"
-            className={`button small ${filter === "all" ? "" : "secondary"}`}
-            onClick={() => setFilter("all")}
-          >
-            All history
-          </button>
-        </div>
-      </div>
+    <div className="stack-lg">
+      <PageHeader
+        eyebrow="Workspace"
+        title="Approval Center"
+        actions={
+          <div className="ai-panel-actions">
+            <button
+              type="button"
+              className={`button small ${filter === "pending" ? "" : "secondary"}`}
+              onClick={() => setFilter("pending")}
+            >
+              Pending
+            </button>
+            <button
+              type="button"
+              className={`button small ${filter === "all" ? "" : "secondary"}`}
+              onClick={() => setFilter("all")}
+            >
+              All history
+            </button>
+          </div>
+        }
+      >
+        <p className="muted">
+          Review and authorize allowlisted AI resolution actions before they modify tickets.
+        </p>
+      </PageHeader>
 
       <ErrorAlert message={error} />
 

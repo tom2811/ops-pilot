@@ -833,6 +833,8 @@ export async function startTicketInvestigation(input: {
             ),
           a2aSecret: env.AI_A2A_SECRET ?? env.INBOUND_WEBHOOK_SECRET,
         };
+        const stepTimeoutMs =
+          env.AI_STEP_TIMEOUT_MS ?? (provider.providerName === "ollama" ? 180_000 : 45_000);
         const runInput = {
           runId: run.id,
           tenantId: input.tenantId,
@@ -840,6 +842,7 @@ export async function startTicketInvestigation(input: {
           ticketId: input.ticketId,
           correlationId: input.correlationId,
           enableResolution: mode === "full",
+          budget: { timeoutMs: stepTimeoutMs },
         };
         const outcome: PersistableOutcome =
           mode === "triage"
