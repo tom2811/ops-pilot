@@ -153,7 +153,7 @@ export function AiDashboardPage() {
             </div>
           </section>
 
-          <section className="card stack">
+          <section className="card">
             <h2>Model usage by provider</h2>
             {metrics.by_model.length === 0 ? (
               <EmptyState title="No model calls recorded">
@@ -191,7 +191,7 @@ export function AiDashboardPage() {
             )}
           </section>
 
-          <section className="card stack">
+          <section className="card">
             <h2>Agent performance</h2>
             {metrics.by_agent.length === 0 ? (
               <EmptyState title="No agent executions yet">
@@ -231,7 +231,7 @@ export function AiDashboardPage() {
             )}
           </section>
 
-          <section className="card stack">
+          <section className="card">
             <h2>Agent registry & permissions</h2>
             <div className="table-wrap">
               <table className="table">
@@ -286,7 +286,7 @@ export function AiDashboardPage() {
           </section>
 
           {metrics.recent_runs.length > 0 && (
-            <section className="card stack">
+            <section className="card">
               <h2>Recent investigations</h2>
               <div className="table-wrap">
                 <table className="table">

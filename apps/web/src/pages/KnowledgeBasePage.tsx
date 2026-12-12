@@ -40,6 +40,7 @@ export function KnowledgeBasePage() {
   const [content, setContent] = useState("");
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [saving, setSaving] = useState(false);
+  const [reindexing, setReindexing] = useState(false);
 
   const [inspectDoc, setInspectDoc] = useState<AiDocument | null>(null);
   const [chunks, setChunks] = useState<AiDocumentChunk[]>([]);
@@ -187,6 +188,34 @@ export function KnowledgeBasePage() {
     }
   }
 
+  async function backfillEmbeddings(): Promise<void> {
+    setReindexing(true);
+    setError(null);
+    try {
+      const res = await post<{
+        updatedChunks: number;
+        pendingChunks: number;
+        vectorIndexed: boolean;
+      }>(`/t/${tenantSlug}/ai/documents/reindex`, {});
+      if (res.updatedChunks > 0) {
+        toast.success(`Generated pgvector embeddings for ${res.updatedChunks} chunks.`);
+        setRefresh((v) => v + 1);
+      } else if (res.pendingChunks > 0 && !res.vectorIndexed) {
+        toast.info("Embedding provider not configured on API server (using BM25 full-text search).");
+      } else {
+        toast.info("All document chunks already have vector embeddings.");
+      }
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setReindexing(false);
+    }
+  }
+
+  const hasMissingVectors = docs.some(
+    (d) => (d.embedded_chunk_count ?? 0) < (d.chunk_count ?? 0),
+  );
+
   return (
     <div className="stack-lg">
       <PageHeader
@@ -194,9 +223,21 @@ export function KnowledgeBasePage() {
         title="Knowledge base"
         actions={
           canManage ? (
-            <button type="button" className="button" onClick={() => setUploadOpen(true)}>
-              Add document
-            </button>
+            <div className="ai-panel-actions">
+              {hasMissingVectors && (
+                <button
+                  type="button"
+                  className="button secondary"
+                  disabled={reindexing}
+                  onClick={() => void backfillEmbeddings()}
+                >
+                  {reindexing ? "Indexing..." : "Backfill vectors"}
+                </button>
+              )}
+              <button type="button" className="button" onClick={() => setUploadOpen(true)}>
+                Add document
+              </button>
+            </div>
           ) : undefined
         }
       >

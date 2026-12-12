@@ -53,6 +53,7 @@ export function AiInvestigationPanel({
   const [showTimeline, setShowTimeline] = useState(true);
   const [showA2A, setShowA2A] = useState(false);
   const [decidingId, setDecidingId] = useState<string | null>(null);
+  const [runMode, setRunMode] = useState<"full" | "triage">("full");
 
   useEffect(() => {
     let cancelled = false;
@@ -113,7 +114,7 @@ export function AiInvestigationPanel({
     try {
       const res = await post<{ run: AiRun }>(
         `/t/${tenantSlug}/tickets/${ticketId}/ai/investigations`,
-        { mode: "full" },
+        { mode: runMode },
       );
       setRuns((prev) => [res.run, ...prev.filter((r) => r.id !== res.run.id)]);
       setSelectedRunId(res.run.id);
@@ -209,6 +210,16 @@ export function AiInvestigationPanel({
               ))}
             </select>
           )}
+          <select
+            className="ai-run-select"
+            aria-label="Investigation depth"
+            value={runMode}
+            disabled={starting || isRunning}
+            onChange={(event) => setRunMode(event.target.value as "full" | "triage")}
+          >
+            <option value="full">Deep (Multi-Agent)</option>
+            <option value="triage">Fast (Triage + RAG)</option>
+          </select>
           <button
             type="button"
             className="button secondary small"
