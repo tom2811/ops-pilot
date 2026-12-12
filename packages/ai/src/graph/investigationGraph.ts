@@ -126,6 +126,10 @@ const MultiAgentAnnotation = Annotation.Root({
     reducer: (_l, r) => r,
     default: () => false,
   }),
+  disabledAgents: Annotation<string[]>({
+    reducer: (_l, r) => r,
+    default: () => [],
+  }),
   evidence: Annotation<EvidenceItem[]>({
     reducer: (l, r) => l.concat(r),
     default: () => [],
@@ -184,6 +188,7 @@ export type MultiAgentDependencies = {
     topK: number;
   }) => Promise<MemoryRecord[]>;
   a2aSecret?: string;
+  onNodeProgress?: (nodeName: string) => Promise<void> | void;
 };
 
 export type RunMultiAgentInput = {
@@ -193,6 +198,7 @@ export type RunMultiAgentInput = {
   ticketId: string;
   correlationId: string;
   enableResolution?: boolean;
+  disabledAgents?: string[];
   budget?: Partial<ExecutionBudget>;
 };
 
@@ -236,7 +242,17 @@ function budgetExceeded(budget: ExecutionBudget): string | null {
 function buildMultiAgentGraph(deps: MultiAgentDependencies, a2aBus: A2ABus) {
   const providerFor = (agentKey: string): LLMProvider =>
     deps.providerRouter ? deps.providerRouter.forAgent(agentKey) : deps.provider;
+  const notifyNode = async (nodeName: string): Promise<void> => {
+    try {
+      await deps.onNodeProgress?.(nodeName);
+    } catch {
+      // Non-fatal progress telemetry must never interrupt execution
+    }
+  };
+  const isDisabled = (state: MultiAgentState, agentKey: string): boolean =>
+    state.disabledAgents.includes(agentKey);
   const fetchIncidentContext = async (state: MultiAgentState): Promise<Partial<MultiAgentState>> => {
+    await notifyNode("fetch_incident_context");
     const started = Date.now();
     const stepIndex = state.steps.length;
     const nextBudget: ExecutionBudget = { ...state.budget, stepsUsed: state.budget.stepsUsed + 1 };
@@ -341,6 +357,7 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies, a2aBus: A2ABus) {
   };
 
   const triageIncident = async (state: MultiAgentState): Promise<Partial<MultiAgentState>> => {
+    await notifyNode("triage_incident");
     const started = Date.now();
     const stepIndex = state.steps.length;
     const nextBudget: ExecutionBudget = { ...state.budget, stepsUsed: state.budget.stepsUsed + 1 };
@@ -431,9 +448,30 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies, a2aBus: A2ABus) {
   };
 
   const retrieveKnowledge = async (state: MultiAgentState): Promise<Partial<MultiAgentState>> => {
+    await notifyNode("retrieve_knowledge");
     const started = Date.now();
     const stepIndex = state.steps.length;
     const nextBudget: ExecutionBudget = { ...state.budget, stepsUsed: state.budget.stepsUsed + 1 };
+    if (isDisabled(state, KNOWLEDGE_AGENT_KEY)) {
+      return {
+        currentNode: "retrieve_knowledge",
+        budget: nextBudget,
+        steps: [
+          {
+            stepIndex,
+            agentKey: KNOWLEDGE_AGENT_KEY,
+            nodeName: "retrieve_knowledge",
+            status: "skipped",
+            inputSummary: { reason: "agent_disabled" },
+            outputPayload: null,
+            durationMs: Date.now() - started,
+            inputTokens: 0,
+            outputTokens: 0,
+            error: null,
+          },
+        ],
+      };
+    }
     if ((!deps.searchKnowledgeBase && !deps.recallMemories) || !state.incident) {
       return { currentNode: "retrieve_knowledge", budget: nextBudget };
     }
@@ -563,6 +601,7 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies, a2aBus: A2ABus) {
   };
 
   const planInvestigation = async (state: MultiAgentState): Promise<Partial<MultiAgentState>> => {
+    await notifyNode("plan_investigation");
     const started = Date.now();
     const stepIndex = state.steps.length;
     const nextBudget: ExecutionBudget = { ...state.budget, stepsUsed: state.budget.stepsUsed + 1 };
@@ -662,6 +701,7 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies, a2aBus: A2ABus) {
   };
 
   const executeSpecialists = async (state: MultiAgentState): Promise<Partial<MultiAgentState>> => {
+    await notifyNode("execute_specialists");
     const activePlan = state.plans.at(-1);
     const nextBudget: ExecutionBudget = { ...state.budget, stepsUsed: state.budget.stepsUsed + 1 };
     const over = budgetExceeded(nextBudget);
@@ -673,8 +713,30 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies, a2aBus: A2ABus) {
     }
 
     const baseStepIndex = state.steps.length;
+    const activeTasks = activePlan.tasks.filter((task) => !isDisabled(state, task.assignedAgent));
+    const skippedTasks = activePlan.tasks.filter((task) => isDisabled(state, task.assignedAgent));
+
+    if (activeTasks.length === 0) {
+      return {
+        currentNode: "execute_specialists",
+        budget: nextBudget,
+        steps: skippedTasks.map((task, idx) => ({
+          stepIndex: baseStepIndex + idx,
+          agentKey: task.assignedAgent,
+          nodeName: `specialist_${task.assignedAgent}`,
+          status: "skipped",
+          inputSummary: { planVersion: activePlan.version, taskKey: task.taskKey, reason: "agent_disabled" },
+          outputPayload: null,
+          durationMs: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          error: null,
+        })),
+      };
+    }
+
     const settled = await Promise.allSettled(
-      activePlan.tasks.map(async (task, idx) => {
+      activeTasks.map(async (task, idx) => {
         const started = Date.now();
         const { task: a2aTask } = a2aBus.dispatchTask({
           idempotencyKey: `${state.runId}:plan-v${activePlan.version}:${task.taskKey}`,
@@ -740,7 +802,7 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies, a2aBus: A2ABus) {
     let addedTokens = 0;
 
     settled.forEach((outcome, idx) => {
-      const task = activePlan.tasks[idx]!;
+      const task = activeTasks[idx]!;
       if (outcome.status === "fulfilled") {
         const { finding, completion, durationMs } = outcome.value;
         addedTokens += completion.inputTokens + completion.outputTokens;
@@ -801,6 +863,21 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies, a2aBus: A2ABus) {
       }
     });
 
+    skippedTasks.forEach((task, sIdx) => {
+      steps.push({
+        stepIndex: baseStepIndex + activeTasks.length + sIdx,
+        agentKey: task.assignedAgent,
+        nodeName: `specialist_${task.assignedAgent}`,
+        status: "skipped",
+        inputSummary: { planVersion: activePlan.version, taskKey: task.taskKey, reason: "agent_disabled" },
+        outputPayload: null,
+        durationMs: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        error: null,
+      });
+    });
+
     const updatedBudget: ExecutionBudget = {
       ...nextBudget,
       tokensUsed: nextBudget.tokensUsed + addedTokens,
@@ -829,6 +906,7 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies, a2aBus: A2ABus) {
   };
 
   const synthesizeDiagnosis = async (state: MultiAgentState): Promise<Partial<MultiAgentState>> => {
+    await notifyNode("synthesize_diagnosis");
     const started = Date.now();
     const stepIndex = state.steps.length;
     const nextBudget: ExecutionBudget = { ...state.budget, stepsUsed: state.budget.stepsUsed + 1 };
@@ -922,9 +1000,30 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies, a2aBus: A2ABus) {
   };
 
   const evaluateDiagnosis = async (state: MultiAgentState): Promise<Partial<MultiAgentState>> => {
+    await notifyNode("evaluate_diagnosis");
     const started = Date.now();
     const stepIndex = state.steps.length;
     const nextBudget: ExecutionBudget = { ...state.budget, stepsUsed: state.budget.stepsUsed + 1 };
+    if (isDisabled(state, EVALUATOR_AGENT_KEY)) {
+      return {
+        currentNode: "evaluate_diagnosis",
+        budget: nextBudget,
+        steps: [
+          {
+            stepIndex,
+            agentKey: EVALUATOR_AGENT_KEY,
+            nodeName: "evaluate_diagnosis",
+            status: "skipped",
+            inputSummary: { reason: "agent_disabled" },
+            outputPayload: null,
+            durationMs: Date.now() - started,
+            inputTokens: 0,
+            outputTokens: 0,
+            error: null,
+          },
+        ],
+      };
+    }
     const over = budgetExceeded(nextBudget);
     if (over) {
       return { currentNode: "evaluate_diagnosis", status: "budget_exceeded", budget: nextBudget, error: over };
@@ -1038,9 +1137,30 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies, a2aBus: A2ABus) {
   };
 
   const proposeResolution = async (state: MultiAgentState): Promise<Partial<MultiAgentState>> => {
+    await notifyNode("propose_resolution");
     const started = Date.now();
     const stepIndex = state.steps.length;
     const nextBudget: ExecutionBudget = { ...state.budget, stepsUsed: state.budget.stepsUsed + 1 };
+    if (isDisabled(state, RESOLUTION_AGENT_KEY)) {
+      return {
+        currentNode: "propose_resolution",
+        budget: nextBudget,
+        steps: [
+          {
+            stepIndex,
+            agentKey: RESOLUTION_AGENT_KEY,
+            nodeName: "propose_resolution",
+            status: "skipped",
+            inputSummary: { reason: "agent_disabled" },
+            outputPayload: null,
+            durationMs: Date.now() - started,
+            inputTokens: 0,
+            outputTokens: 0,
+            error: null,
+          },
+        ],
+      };
+    }
     const over = budgetExceeded(nextBudget);
     if (over) {
       return { currentNode: "propose_resolution", status: "budget_exceeded", budget: nextBudget, error: over };
@@ -1154,6 +1274,7 @@ function buildMultiAgentGraph(deps: MultiAgentDependencies, a2aBus: A2ABus) {
   };
 
   const finalizeInvestigation = async (state: MultiAgentState): Promise<Partial<MultiAgentState>> => {
+    await notifyNode("finalize_investigation");
     const started = Date.now();
     const latestEval = state.evaluations.at(-1) ?? null;
     const workingMemory = state.incident
@@ -1308,6 +1429,7 @@ export async function runMultiAgentInvestigation(
     ticketId: input.ticketId,
     correlationId: input.correlationId,
     enableResolution: input.enableResolution ?? false,
+    disabledAgents: input.disabledAgents ?? [],
     budget,
     status: "running",
     currentNode: "start",

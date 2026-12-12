@@ -100,6 +100,7 @@ export type TriageGraphDependencies = {
     topK: number;
   }) => Promise<RetrievedChunk[]>;
   onStep?: (step: StepRecord) => Promise<void> | void;
+  onNodeProgress?: (nodeName: string) => Promise<void> | void;
 };
 
 export type RunIncidentTriageInput = {
@@ -129,9 +130,18 @@ function hashPayload(value: unknown): string {
 }
 
 function buildTriageGraph(deps: TriageGraphDependencies) {
+  const notifyNode = async (nodeName: string): Promise<void> => {
+    try {
+      await deps.onNodeProgress?.(nodeName);
+    } catch {
+      // Non-fatal
+    }
+  };
+
   const fetchIncidentContext = async (
     state: InvestigationGraphState,
   ): Promise<Partial<InvestigationGraphState>> => {
+    await notifyNode("fetch_incident_context");
     const started = Date.now();
     const stepIndex = state.steps.length;
     const nextBudget: ExecutionBudget = {
@@ -266,6 +276,7 @@ function buildTriageGraph(deps: TriageGraphDependencies) {
   const triageIncident = async (
     state: InvestigationGraphState,
   ): Promise<Partial<InvestigationGraphState>> => {
+    await notifyNode("triage_incident");
     const started = Date.now();
     const stepIndex = state.steps.length;
     const nextBudget: ExecutionBudget = {
@@ -465,6 +476,7 @@ function buildTriageGraph(deps: TriageGraphDependencies) {
   const retrieveKnowledge = async (
     state: InvestigationGraphState,
   ): Promise<Partial<InvestigationGraphState>> => {
+    await notifyNode("retrieve_knowledge");
     const started = Date.now();
     const stepIndex = state.steps.length;
     const nextBudget: ExecutionBudget = {

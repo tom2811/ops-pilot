@@ -218,4 +218,79 @@ describe("Resolution Agent allowlist & Model Router", () => {
     );
     expect(result.a2aTasks.some((t) => t.recipientAgent === "resolution")).toBe(true);
   });
+
+  it("respects disabledAgents from Agent Registry and emits live onNodeProgress events", async () => {
+    const visitedNodes: string[] = [];
+    const provider = stubProvider("ollama", "qwen2.5:7b", (sys) => {
+      if (sys.includes("Incident Triage Agent")) {
+        return JSON.stringify({
+          categoryKey: "software",
+          severity: "high",
+          prioritySuggestion: "p2",
+          confidence: 0.85,
+          summary: "Checkout timeout.",
+          affectedComponents: ["checkout-api"],
+          symptoms: ["504"],
+          missingInformation: [],
+          recommendedNextAgents: ["database_investigation"],
+          reasoning: "Timeout.",
+        });
+      }
+      if (sys.includes("Planning Agent")) {
+        return JSON.stringify({
+          objective: "Check DB",
+          strategy: "Inspect pool",
+          revisionReason: null,
+          tasks: [
+            {
+              taskKey: "t1",
+              assignedAgent: "database_investigation",
+              title: "DB check",
+              instructions: "Inspect pool",
+              dependsOn: [],
+            },
+          ],
+        });
+      }
+      return JSON.stringify({
+        rootCause: "Pool exhaustion.",
+        confidence: 0.85,
+        impactAssessment: "Checkout stalled.",
+        supportingEvidence: ["ticket"],
+        alternativeHypotheses: [],
+        recommendedActions: ["Check pool"],
+        reasoning: "Consistent.",
+      });
+    });
+
+    const result = await runMultiAgentInvestigation(
+      {
+        runId: "run-disabled-1",
+        tenantId: "tenant-1",
+        tenantSlug: "acme",
+        ticketId: SNAPSHOT.incident.ticketId,
+        correlationId: "corr-disabled-1",
+        enableResolution: true,
+        disabledAgents: ["database_investigation", "evaluator", "resolution"],
+      },
+      {
+        provider,
+        fetchIncidentSnapshot: async () => SNAPSHOT,
+        onNodeProgress: (node) => {
+          visitedNodes.push(node);
+        },
+      },
+    );
+
+    expect(result.status).toBe("completed");
+    expect(result.resolutionProposal).toBeNull();
+    expect(result.evaluations).toHaveLength(0);
+    expect(result.steps.some((s) => s.agentKey === "database_investigation" && s.status === "skipped")).toBe(
+      true,
+    );
+    expect(result.steps.some((s) => s.agentKey === "evaluator" && s.status === "skipped")).toBe(true);
+    expect(result.steps.some((s) => s.agentKey === "resolution" && s.status === "skipped")).toBe(true);
+    expect(visitedNodes).toContain("triage_incident");
+    expect(visitedNodes).toContain("finalize_investigation");
+  });
 });

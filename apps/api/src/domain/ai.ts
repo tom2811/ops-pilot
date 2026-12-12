@@ -787,6 +787,14 @@ export async function startTicketInvestigation(input: {
     const mode = input.mode ?? "full";
     void (async () => {
       try {
+        const disabledRes = await withTenant(input.tenantId, input.userId, (client) =>
+          client.query<{ agent_key: string }>(
+            `select agent_key from ai.ai_agent_definitions where tenant_id = $1 and is_active = false`,
+            [input.tenantId],
+          ),
+        );
+        const disabledAgents = disabledRes.rows.map((r) => r.agent_key);
+
         const deps = {
           provider,
           providerRouter,
@@ -831,6 +839,16 @@ export async function startTicketInvestigation(input: {
                 embeddingProvider,
               }),
             ),
+          onNodeProgress: async (nodeName: string) => {
+            await withTenant(input.tenantId, input.userId, async (client) => {
+              await client.query(
+                `update ai.ai_runs
+                 set current_node = $3, updated_at = now()
+                 where tenant_id = $1 and id = $2 and status = 'running'`,
+                [input.tenantId, run.id, nodeName],
+              );
+            }).catch(() => {});
+          },
           a2aSecret: env.AI_A2A_SECRET ?? env.INBOUND_WEBHOOK_SECRET,
         };
         const stepTimeoutMs =
@@ -842,6 +860,7 @@ export async function startTicketInvestigation(input: {
           ticketId: input.ticketId,
           correlationId: input.correlationId,
           enableResolution: mode === "full",
+          disabledAgents,
           budget: { timeoutMs: stepTimeoutMs },
         };
         const outcome: PersistableOutcome =
@@ -876,11 +895,31 @@ export async function startTicketInvestigation(input: {
   return { run, deduped };
 }
 
+export async function reconcileStaleAiRuns(
+  client: pg.PoolClient,
+  tenantId: string,
+  staleMinutes = 10,
+): Promise<number> {
+  const res = await client.query(
+    `update ai.ai_runs
+     set status = 'failed',
+         error = coalesce(error, 'Investigation interrupted by server restart or timeout'),
+         completed_at = now(),
+         updated_at = now()
+     where tenant_id = $1
+       and status in ('queued', 'running')
+       and updated_at < now() - ($2::text || ' minutes')::interval`,
+    [tenantId, String(staleMinutes)],
+  );
+  return res.rowCount ?? 0;
+}
+
 export async function listTicketAiRuns(
   client: pg.PoolClient,
   tenantId: string,
   ticketId: string,
 ): Promise<AiRunRow[]> {
+  await reconcileStaleAiRuns(client, tenantId);
   const result = await client.query<AiRunRow>(
     `select * from ai.ai_runs
      where tenant_id = $1 and ticket_id = $2
@@ -908,6 +947,7 @@ export async function getAiRunDetail(
   run_memories: AiMemoryRow[];
   approvals: AiApprovalRow[];
 }> {
+  await reconcileStaleAiRuns(client, tenantId);
   const [
     runRes,
     stepsRes,

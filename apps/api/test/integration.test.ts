@@ -2049,6 +2049,16 @@ describe("rag knowledge base", () => {
     const acmeLeakHits = (acmeLeakCheck.json() as { items: Array<{ documentTitle: string }> }).items;
     expect(acmeLeakHits.some((h) => h.documentTitle.includes("Nexus Warehouse"))).toBe(false);
 
+    // Admin can backfill missing pgvector embeddings on seeded runbooks
+    const reindexRes = await inject(adminCookie, {
+      method: "POST",
+      url: "/api/t/acme/ai/documents/reindex",
+    });
+    expect(reindexRes.statusCode, reindexRes.body).toBe(200);
+    const reindexBody = reindexRes.json() as { updatedChunks: number; vectorIndexed: boolean };
+    expect(reindexBody.updatedChunks).toBeGreaterThanOrEqual(1);
+    expect(reindexBody.vectorIndexed).toBe(true);
+
     // Admin deletes document cleanly
     const delRes = await inject(adminCookie, {
       method: "DELETE",

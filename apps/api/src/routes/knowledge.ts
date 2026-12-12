@@ -10,6 +10,7 @@ import {
   ingestDocument,
   listDocumentChunks,
   listDocuments,
+  reindexMissingDocumentEmbeddings,
   resolveEmbeddingProvider,
 } from "../domain/knowledge.js";
 
@@ -118,6 +119,24 @@ export async function knowledgeRoutes(
         deleteDocument(client, tenantId, userId, role, docId, req.correlationId),
       );
       return reply.status(204).send();
+    },
+  );
+
+  app.post(
+    "/t/:tenantSlug/ai/documents/reindex",
+    { preHandler: requirePermission("config.manage") },
+    async (req) => {
+      const { userId, tenantId, role } = context(req);
+      const embeddingProvider = resolveEmbeddingProvider(options.embeddingProvider);
+      return withTenant(tenantId, userId, (client) =>
+        reindexMissingDocumentEmbeddings(client, {
+          tenantId,
+          userId,
+          role,
+          correlationId: req.correlationId,
+          embeddingProvider,
+        }),
+      );
     },
   );
 

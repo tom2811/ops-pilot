@@ -2,6 +2,7 @@ import type pg from "pg";
 import { formatTicketNumber, type Role } from "@opspilot/core";
 import { writeAudit } from "../audit.js";
 import { forbidden, notFound } from "../errors.js";
+import { reconcileStaleAiRuns } from "./ai.js";
 
 export type AiAgentDefinitionRow = {
   id: string;
@@ -22,6 +23,7 @@ export async function getAiDashboardMetrics(
   tenantId: string,
   days = 30,
 ) {
+  await reconcileStaleAiRuns(client, tenantId);
   const safeDays = Math.min(Math.max(days, 1), 365);
 
   const [

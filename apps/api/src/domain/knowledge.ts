@@ -544,3 +544,75 @@ export async function indexResolvedTicket(
     embeddingProvider: input.embeddingProvider,
   });
 }
+
+export async function reindexMissingDocumentEmbeddings(
+  client: pg.PoolClient,
+  input: {
+    tenantId: string;
+    userId: string;
+    role: Role;
+    correlationId: string;
+    embeddingProvider: EmbeddingProvider | null;
+  },
+): Promise<{ updatedChunks: number; pendingChunks: number; vectorIndexed: boolean }> {
+  const missingRes = await client.query<{
+    id: string;
+    section_title: string | null;
+    content: string;
+  }>(
+    `select id, section_title, content
+     from ai.ai_document_chunks
+     where tenant_id = $1 and embedding is null
+     order by created_at asc
+     limit 100`,
+    [input.tenantId],
+  );
+
+  if (missingRes.rows.length === 0) {
+    return { updatedChunks: 0, pendingChunks: 0, vectorIndexed: true };
+  }
+  if (!input.embeddingProvider) {
+    return {
+      updatedChunks: 0,
+      pendingChunks: missingRes.rows.length,
+      vectorIndexed: false,
+    };
+  }
+
+  const texts = missingRes.rows.map((row) =>
+    [row.section_title ?? "", row.content].filter(Boolean).join("\n").slice(0, 4000),
+  );
+  const vectors = await input.embeddingProvider.embed({ texts });
+
+  let updatedChunks = 0;
+  for (let i = 0; i < missingRes.rows.length; i += 1) {
+    const row = missingRes.rows[i]!;
+    const vec = vectors[i];
+    if (!vec || vec.length !== 768) continue;
+    await client.query(
+      `update ai.ai_document_chunks
+       set embedding = $3::vector
+       where tenant_id = $1 and id = $2`,
+      [input.tenantId, row.id, formatPgVectorLiteral(vec)],
+    );
+    updatedChunks += 1;
+  }
+
+  await writeAudit(
+    client,
+    input.tenantId,
+    { id: input.userId, role: input.role },
+    "ai.documents_reindexed",
+    "ai_document",
+    input.tenantId,
+    null,
+    { updatedChunks },
+    input.correlationId,
+  );
+
+  return {
+    updatedChunks,
+    pendingChunks: Math.max(0, missingRes.rows.length - updatedChunks),
+    vectorIndexed: updatedChunks > 0,
+  };
+}
