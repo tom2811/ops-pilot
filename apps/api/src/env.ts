@@ -81,6 +81,10 @@ const envSchema = z.object({
     (value) => (value === "" ? undefined : value),
     z.string().min(16).optional(),
   ),
+  AI_CREDENTIALS_KEY: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().min(16).optional(),
+  ),
   AI_REASONING_PROVIDER: z.preprocess(
     (value) => (value === "" ? undefined : value),
     z.enum(["gemini", "ollama", "groq", "vllm", "openai", "openrouter"]).optional(),

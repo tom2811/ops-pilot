@@ -1,10 +1,12 @@
 import type { FastifyInstance } from "fastify";
+import type { EmbeddingProvider, LLMProvider } from "@opspilot/ai";
 import { z } from "zod";
 import {
   assignSchema,
   commentSchema,
   createTicketLinkSchema,
   createTicketSchema,
+  formatTicketNumber,
   mergeTicketSchema,
   routePreviewSchema,
   ticketUpdateSchema,
@@ -14,8 +16,10 @@ import { requireAuth, requirePermission, requireTenant } from "../auth.js";
 import { withTenant } from "../db.js";
 import { AppError, badRequest } from "../errors.js";
 import { previewRoute } from "../domain/routing.js";
-import { indexResolvedTicket, resolveEmbeddingProvider } from "../domain/knowledge.js";
-import { env } from "../env.js";
+import { startTicketInvestigation } from "../domain/ai.js";
+import { resolveTenantAiRuntime } from "../domain/aiSettings.js";
+import { indexResolvedTicket } from "../domain/knowledge.js";
+import { upsertEpisodicMemory } from "../domain/memory.js";
 import {
   addComment,
   applyTransition,
@@ -46,10 +50,20 @@ const listQuery = z.object({
 
 function context(req: {
   authUser?: { id: string };
-  tenant?: { id: string; role: "tenant_admin" | "agent" | "employee" };
-}): { userId: string; tenantId: string; role: "tenant_admin" | "agent" | "employee" } {
+  tenant?: { id: string; slug: string; role: "tenant_admin" | "agent" | "employee" };
+}): {
+  userId: string;
+  tenantId: string;
+  tenantSlug: string;
+  role: "tenant_admin" | "agent" | "employee";
+} {
   if (!req.authUser || !req.tenant) throw new Error("Missing auth context");
-  return { userId: req.authUser.id, tenantId: req.tenant.id, role: req.tenant.role };
+  return {
+    userId: req.authUser.id,
+    tenantId: req.tenant.id,
+    tenantSlug: req.tenant.slug,
+    role: req.tenant.role,
+  };
 }
 
 function formatCsvDate(val: unknown): string {
@@ -67,7 +81,10 @@ function escapeCsv(value: unknown): string {
   return str;
 }
 
-export async function ticketRoutes(app: FastifyInstance): Promise<void> {
+export async function ticketRoutes(
+  app: FastifyInstance,
+  options: { aiProvider?: LLMProvider; embeddingProvider?: EmbeddingProvider } = {},
+): Promise<void> {
   app.addHook("preHandler", requireAuth);
   app.addHook("preHandler", requireTenant);
 
@@ -153,9 +170,9 @@ export async function ticketRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/t/:tenantSlug/tickets", async (req) => {
-    const { userId, tenantId, role } = context(req);
+    const { userId, tenantId, tenantSlug, role } = context(req);
     const input = createTicketSchema.parse(req.body);
-    return withTenant(tenantId, userId, async (client) =>
+    const created = await withTenant(tenantId, userId, async (client) =>
       createTicket(
         client,
         tenantId,
@@ -171,6 +188,36 @@ export async function ticketRoutes(app: FastifyInstance): Promise<void> {
         req.correlationId,
       ),
     );
+
+    void (async () => {
+      try {
+        const runtime = await withTenant(tenantId, userId, (client) =>
+          resolveTenantAiRuntime(client, tenantId, options),
+        );
+        if (!runtime.enabled || !runtime.autoTriageOnCreate) return;
+        await startTicketInvestigation({
+          tenantId,
+          tenantSlug,
+          ticketId: created.id,
+          userId,
+          role,
+          correlationId: req.correlationId,
+          idempotencyKey: `auto-triage:${created.id}`,
+          mode: "triage",
+          triggerSource: "outbox",
+          allowSystemTrigger: true,
+          providerOverride: options.aiProvider,
+          embeddingProviderOverride: options.embeddingProvider,
+          onBackgroundError: (err) => {
+            req.log.warn({ err, ticketId: created.id }, "auto-triage background execution failed");
+          },
+        });
+      } catch (err) {
+        req.log.warn({ err, ticketId: created.id }, "opt-in auto-triage trigger skipped");
+      }
+    })();
+
+    return created;
   });
 
   app.get("/t/:tenantSlug/tickets/:ticketId", async (req) => {
@@ -238,19 +285,63 @@ export async function ticketRoutes(app: FastifyInstance): Promise<void> {
         req.correlationId,
       ),
     );
-    if (env.AI_ENABLED && updated.status_stage === "resolved") {
-      const embeddingProvider = resolveEmbeddingProvider();
-      void withTenant(tenantId, userId, (client) =>
-        indexResolvedTicket(client, {
+    if (updated.status_stage === "resolved") {
+      void withTenant(tenantId, userId, async (client) => {
+        const runtime = await resolveTenantAiRuntime(client, tenantId, options);
+        if (!runtime.enabled) return;
+
+        await indexResolvedTicket(client, {
           tenantId,
           ticketId: params.ticketId,
           userId,
           role,
           correlationId: req.correlationId,
-          embeddingProvider,
-        }),
-      ).catch((err) => {
-        req.log.warn({ err, ticketId: params.ticketId }, "resolved ticket RAG indexing failed");
+          embeddingProvider: runtime.embeddingProvider,
+        });
+
+        const resolutionSummary = updated.resolution_summary?.trim();
+        if (resolutionSummary) {
+          const settingsRes = await client.query<{ ticket_prefix: string }>(
+            `select ticket_prefix from tenant_settings where tenant_id = $1`,
+            [tenantId],
+          );
+          const ticketNumber = formatTicketNumber(
+            settingsRes.rows[0]?.ticket_prefix ?? "OPS",
+            updated.number,
+          );
+          const categoryTag = updated.category_name
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-|-$/g, "");
+          await upsertEpisodicMemory(client, {
+            tenantId,
+            runId: null,
+            ticketId: params.ticketId,
+            episodic: {
+              memoryKey: `episodic:ticket:${params.ticketId}`,
+              title: `${ticketNumber}: ${updated.subject}`.slice(0, 220),
+              summary: `Resolved incident ${ticketNumber}: ${updated.subject}. Verified resolution: ${resolutionSummary}`.slice(
+                0,
+                1800,
+              ),
+              content: {
+                ticketNumber,
+                rootCause: resolutionSummary,
+                verdict: "approved",
+                confidence: 0.95,
+                recommendedActions: [resolutionSummary],
+                failedApproaches: [],
+                specialistHypotheses: [],
+              },
+              tags: [categoryTag, "resolved", "verified"].filter(Boolean),
+              confidence: 0.95,
+              sourceAgent: "ticket_resolution",
+            },
+            embeddingProvider: runtime.embeddingProvider,
+          });
+        }
+      }).catch((err) => {
+        req.log.warn({ err, ticketId: params.ticketId }, "resolved ticket RAG/memory indexing failed");
       });
     }
     return updated;

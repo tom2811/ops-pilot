@@ -11,8 +11,8 @@ import {
   listDocumentChunks,
   listDocuments,
   reindexMissingDocumentEmbeddings,
-  resolveEmbeddingProvider,
 } from "../domain/knowledge.js";
+import { resolveTenantAiRuntime } from "../domain/aiSettings.js";
 
 const docParams = z.object({ tenantSlug: z.string().min(1), docId: z.string().uuid() });
 
@@ -59,7 +59,6 @@ export async function knowledgeRoutes(
     { preHandler: requirePermission("config.manage") },
     async (req, reply) => {
       const { userId, tenantId, role } = context(req);
-      const embeddingProvider = resolveEmbeddingProvider(options.embeddingProvider);
 
       let parsed: z.infer<typeof createDocSchema>;
       if (req.isMultipart()) {
@@ -80,8 +79,11 @@ export async function knowledgeRoutes(
         parsed = createDocSchema.parse(req.body);
       }
 
-      const result = await withTenant(tenantId, userId, (client) =>
-        ingestDocument(client, {
+      const result = await withTenant(tenantId, userId, async (client) => {
+        const runtime = await resolveTenantAiRuntime(client, tenantId, {
+          embeddingProvider: options.embeddingProvider,
+        });
+        return ingestDocument(client, {
           tenantId,
           userId,
           role,
@@ -91,9 +93,9 @@ export async function knowledgeRoutes(
           content: parsed.content,
           metadata: parsed.metadata,
           correlationId: req.correlationId,
-          embeddingProvider,
-        }),
-      );
+          embeddingProvider: runtime.embeddingProvider,
+        });
+      });
 
       return reply.status(201).send(result);
     },
@@ -127,16 +129,18 @@ export async function knowledgeRoutes(
     { preHandler: requirePermission("config.manage") },
     async (req) => {
       const { userId, tenantId, role } = context(req);
-      const embeddingProvider = resolveEmbeddingProvider(options.embeddingProvider);
-      return withTenant(tenantId, userId, (client) =>
-        reindexMissingDocumentEmbeddings(client, {
+      return withTenant(tenantId, userId, async (client) => {
+        const runtime = await resolveTenantAiRuntime(client, tenantId, {
+          embeddingProvider: options.embeddingProvider,
+        });
+        return reindexMissingDocumentEmbeddings(client, {
           tenantId,
           userId,
           role,
           correlationId: req.correlationId,
-          embeddingProvider,
-        }),
-      );
+          embeddingProvider: runtime.embeddingProvider,
+        });
+      });
     },
   );
 
@@ -144,14 +148,16 @@ export async function knowledgeRoutes(
     const { userId, tenantId, role } = context(req);
     if (role === "employee") forbidden("Knowledge base search requires agent or administrator role");
     const input = searchSchema.parse(req.body);
-    const embeddingProvider = resolveEmbeddingProvider(options.embeddingProvider);
     return withTenant(tenantId, userId, async (client) => {
+      const runtime = await resolveTenantAiRuntime(client, tenantId, {
+        embeddingProvider: options.embeddingProvider,
+      });
       const items = await hybridSearchKnowledge(client, {
         tenantId,
         query: input.query,
         topK: input.topK,
         sourceTypes: input.sourceTypes,
-        embeddingProvider,
+        embeddingProvider: runtime.embeddingProvider,
       });
       return { items };
     });

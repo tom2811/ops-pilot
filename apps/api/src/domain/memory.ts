@@ -207,7 +207,7 @@ export async function upsertEpisodicMemory(
   client: pg.PoolClient,
   input: {
     tenantId: string;
-    runId: string;
+    runId: string | null;
     ticketId: string;
     episodic: EpisodicWriteback;
     embeddingProvider?: EmbeddingProvider | null;

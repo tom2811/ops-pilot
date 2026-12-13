@@ -1703,12 +1703,12 @@ describe("ai investigations", () => {
     expect(statusRes.statusCode).toBe(200);
     expect((statusRes.json() as { enabled: boolean }).enabled).toBe(true);
 
-    // Agent triggers an investigation with an explicit idempotency key
+    // Agent triggers a deep multi-agent investigation with an explicit idempotency key
     const idemKey = `test-run-${ticketId}`;
     const startRes = await inject(agentCookie, {
       method: "POST",
       url: `/api/t/acme/tickets/${ticketId}/ai/investigations`,
-      payload: { idempotencyKey: idemKey },
+      payload: { idempotencyKey: idemKey, mode: "full" },
     });
     expect(startRes.statusCode, startRes.body).toBe(202);
     const runId = (startRes.json() as { run: { id: string } }).run.id;
@@ -1717,7 +1717,7 @@ describe("ai investigations", () => {
     const dedupeRes = await inject(agentCookie, {
       method: "POST",
       url: `/api/t/acme/tickets/${ticketId}/ai/investigations`,
-      payload: { idempotencyKey: idemKey },
+      payload: { idempotencyKey: idemKey, mode: "full" },
     });
     expect(dedupeRes.statusCode).toBe(200);
     expect((dedupeRes.json() as { run: { id: string }; deduped: boolean }).deduped).toBe(true);
@@ -1799,10 +1799,8 @@ describe("ai investigations", () => {
     expect(detailBody?.a2a_tasks.every((t) => t.status === "completed")).toBe(true);
     expect(detailBody?.a2a_messages).toHaveLength(7);
     expect(detailBody?.a2a_messages.every((m) => m.auth_signature.length === 64)).toBe(true);
-    expect(detailBody?.run_memories.map((m) => m.memory_layer).sort()).toEqual([
-      "episodic",
-      "working",
-    ]);
+    // Unverified AI runs must not pollute long-term episodic memory until human confirmation
+    expect(detailBody?.run_memories).toEqual([]);
     expect(detailBody?.approvals).toHaveLength(2);
     expect(detailBody?.approvals.map((a) => a.action_type)).toEqual([
       "post_internal_note",
@@ -1879,20 +1877,73 @@ describe("ai investigations", () => {
     });
     expect((finalRunRes.json() as { run: { status: string } }).run.status).toBe("completed");
 
+    // Human feedback verification: employees blocked; marking helpful promotes verified episodic memory
+    expect(
+      (
+        await inject(employeeCookie, {
+          method: "POST",
+          url: `/api/t/acme/ai/runs/${runId}/feedback`,
+          payload: { feedback: "helpful" },
+        })
+      ).statusCode,
+    ).toBe(403);
+
+    const helpfulRes = await inject(agentCookie, {
+      method: "POST",
+      url: `/api/t/acme/ai/runs/${runId}/feedback`,
+      payload: { feedback: "helpful", note: "Confirmed DBA pool saturation fix" },
+    });
+    expect(helpfulRes.statusCode, helpfulRes.body).toBe(200);
+    expect(
+      (helpfulRes.json() as { memoryPromoted: boolean; run: { human_feedback: string } })
+        .memoryPromoted,
+    ).toBe(true);
+    expect(
+      (helpfulRes.json() as { run: { human_feedback: string } }).run.human_feedback,
+    ).toBe("helpful");
+
+    const verifiedDetail = (
+      await inject(agentCookie, { method: "GET", url: `/api/t/acme/ai/runs/${runId}` })
+    ).json() as { run_memories: Array<{ memory_layer: string; source_agent: string }> };
+    expect(verifiedDetail.run_memories).toHaveLength(1);
+    expect(verifiedDetail.run_memories[0]?.memory_layer).toBe("episodic");
+    expect(verifiedDetail.run_memories[0]?.source_agent).toBe("human_verified");
+
     // Verify AI Dashboard metrics & Agent Definitions management
     const adminCookie = await login("admin@acme.test");
     const dashRes = await inject(agentCookie, { method: "GET", url: "/api/t/acme/ai/dashboard?days=30" });
     expect(dashRes.statusCode, dashRes.body).toBe(200);
     const dash = dashRes.json() as {
-      summary: { total_runs: number; executed_approvals: number; rejected_approvals: number };
+      summary: {
+        total_runs: number;
+        executed_approvals: number;
+        rejected_approvals: number;
+        helpful_runs: number;
+        inaccurate_runs: number;
+        human_accuracy_percent: number | null;
+      };
       by_agent: Array<{ agent_key: string }>;
       by_model: Array<{ provider: string }>;
     };
     expect(dash.summary.total_runs).toBeGreaterThanOrEqual(1);
     expect(dash.summary.executed_approvals).toBeGreaterThanOrEqual(1);
     expect(dash.summary.rejected_approvals).toBeGreaterThanOrEqual(1);
+    expect(dash.summary.helpful_runs).toBeGreaterThanOrEqual(1);
+    expect(dash.summary.human_accuracy_percent).toBe(100);
     expect(dash.by_agent.length).toBeGreaterThanOrEqual(5);
     expect(dash.by_model.length).toBeGreaterThanOrEqual(1);
+
+    // Marking inaccurate deletes the promoted episodic memory so bad lessons never persist
+    const inaccurateRes = await inject(agentCookie, {
+      method: "POST",
+      url: `/api/t/acme/ai/runs/${runId}/feedback`,
+      payload: { feedback: "inaccurate", note: "False alarm during test" },
+    });
+    expect(inaccurateRes.statusCode, inaccurateRes.body).toBe(200);
+    const afterInaccurate = (
+      await inject(agentCookie, { method: "GET", url: `/api/t/acme/ai/runs/${runId}` })
+    ).json() as { run_memories: unknown[] };
+    expect(afterInaccurate.run_memories).toEqual([]);
 
     const agentsRes = await inject(agentCookie, { method: "GET", url: "/api/t/acme/ai/agents" });
     expect(agentsRes.statusCode).toBe(200);
@@ -2129,5 +2180,189 @@ describe("memory layers and tenant isolation", () => {
     expect(
       (await inject(adminCookie, { method: "DELETE", url: `/api/t/acme/ai/memories/${memId}` })).statusCode,
     ).toBe(204);
+  });
+});
+
+describe("tenant BYOK AI settings and auto-triage", () => {
+  it("encrypts tenant API keys at rest, enforces admin RBAC and RLS, and runs opt-in auto-triage", async () => {
+    const employeeCookie = await login("employee@acme.test");
+    const agentCookie = await login("agent@acme.test");
+    const adminCookie = await login("admin@acme.test");
+    const globexAdminCookie = await login("admin@globex.test");
+
+    // Non-admins are blocked from BYOK settings
+    expect((await inject(employeeCookie, { method: "GET", url: "/api/t/acme/ai/settings" })).statusCode).toBe(403);
+    expect((await inject(agentCookie, { method: "GET", url: "/api/t/acme/ai/settings" })).statusCode).toBe(403);
+    expect(
+      (
+        await inject(agentCookie, {
+          method: "PUT",
+          url: "/api/t/acme/ai/settings",
+          payload: { aiEnabled: true, provider: "gemini", model: "gemini-2.5-flash" },
+        })
+      ).statusCode,
+    ).toBe(403);
+
+    // Default unconfigured state
+    const initialRes = await inject(adminCookie, { method: "GET", url: "/api/t/acme/ai/settings" });
+    expect(initialRes.statusCode, initialRes.body).toBe(200);
+    const initial = initialRes.json() as {
+      ai_enabled: boolean;
+      has_api_key: boolean;
+      default_mode: string;
+      auto_triage_on_create: boolean;
+    };
+    expect(initial.ai_enabled).toBe(false);
+    expect(initial.has_api_key).toBe(false);
+    expect(initial.default_mode).toBe("triage");
+    expect(initial.auto_triage_on_create).toBe(false);
+
+    // SSRF guard blocks metadata IP base URLs
+    const ssrfRes = await inject(adminCookie, {
+      method: "PUT",
+      url: "/api/t/acme/ai/settings",
+      payload: {
+        aiEnabled: true,
+        provider: "vllm",
+        model: "llama-3.1-8b",
+        baseUrl: "http://169.254.169.254/latest/meta-data",
+      },
+    });
+    expect(ssrfRes.statusCode).toBe(400);
+
+    // Admin saves encrypted BYOK key and enables opt-in auto-triage
+    const secretKey = "AIzaSyTestSecretKey9999";
+    const saveRes = await inject(adminCookie, {
+      method: "PUT",
+      url: "/api/t/acme/ai/settings",
+      payload: {
+        aiEnabled: true,
+        provider: "gemini",
+        model: "gemini-2.5-flash",
+        apiKey: secretKey,
+        defaultMode: "triage",
+        autoTriageOnCreate: true,
+        maxRunsPerHour: 40,
+        dailyTokenCap: 500000,
+      },
+    });
+    expect(saveRes.statusCode, saveRes.body).toBe(200);
+    expect(saveRes.body).not.toContain(secretKey);
+    const saved = saveRes.json() as {
+      ai_enabled: boolean;
+      has_api_key: boolean;
+      key_last4: string | null;
+      auto_triage_on_create: boolean;
+    };
+    expect(saved.ai_enabled).toBe(true);
+    expect(saved.has_api_key).toBe(true);
+    expect(saved.key_last4).toBe("9999");
+    expect(saved.auto_triage_on_create).toBe(true);
+
+    // Verify stored ciphertext in Postgres is AES-GCM encrypted, never plaintext
+    const dbRow = await admin.query<{ encrypted_api_key: string; key_last4: string }>(
+      `select encrypted_api_key, key_last4 from ai.ai_tenant_settings where tenant_id = $1`,
+      [fixtures.acme.id],
+    );
+    expect(dbRow.rows[0]?.encrypted_api_key.startsWith("v1:")).toBe(true);
+    expect(dbRow.rows[0]?.encrypted_api_key).not.toContain(secretKey);
+    expect(dbRow.rows[0]?.key_last4).toBe("9999");
+
+    // Cross-tenant RLS isolates Globex from Acme's BYOK configuration
+    const globexSettings = (
+      await inject(globexAdminCookie, { method: "GET", url: "/api/t/globex/ai/settings" })
+    ).json() as { ai_enabled: boolean; has_api_key: boolean };
+    expect(globexSettings.ai_enabled).toBe(false);
+    expect(globexSettings.has_api_key).toBe(false);
+
+    // Test connection endpoint works for tenant_admin
+    const testRes = await inject(adminCookie, {
+      method: "POST",
+      url: "/api/t/acme/ai/settings/test",
+      payload: { provider: "gemini", model: "gemini-2.5-flash" },
+    });
+    expect(testRes.statusCode, testRes.body).toBe(200);
+    expect((testRes.json() as { ok: boolean }).ok).toBe(true);
+
+    // Creating a ticket as an employee triggers opt-in Fast Triage in the background
+    const ticketRes = await inject(employeeCookie, {
+      method: "POST",
+      url: "/api/t/acme/tickets",
+      payload: {
+        subject: "Checkout gateway returning 504 errors",
+        description: "Seeing slow Postgres queries and 504 timeouts on /api/checkout.",
+        categoryId: fixtures.acmeCategory,
+        customFields: { site: "HQ" },
+      },
+    });
+    expect(ticketRes.statusCode, ticketRes.body).toBe(200);
+    const autoTicket = ticketRes.json() as { id: string; version: number };
+
+    let autoRun: { id: string; trigger_source: string; status: string } | undefined;
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const runsRes = await inject(agentCookie, {
+        method: "GET",
+        url: `/api/t/acme/tickets/${autoTicket.id}/ai/runs`,
+      });
+      expect(runsRes.statusCode).toBe(200);
+      const runs = (runsRes.json() as { items: Array<{ id: string; trigger_source: string; status: string }> })
+        .items;
+      if (runs[0] && runs[0].status !== "running" && runs[0].status !== "queued") {
+        autoRun = runs[0];
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    expect(autoRun).toBeDefined();
+    expect(autoRun?.trigger_source).toBe("outbox");
+    expect(autoRun?.status).toBe("completed");
+
+    // Resolving a ticket with a verified resolution summary promotes episodic memory
+    const assigned = await inject(adminCookie, {
+      method: "POST",
+      url: `/api/t/acme/tickets/${autoTicket.id}/assign`,
+      payload: {
+        teamId: fixtures.acmeTeam,
+        assigneeId: fixtures.acmeAgentId,
+        expectedVersion: autoTicket.version,
+      },
+    });
+    expect(assigned.statusCode, assigned.body).toBe(200);
+    const v2 = (assigned.json() as { version: number }).version;
+    const resolvedStatus = await fixtures.acmeStatus("resolved");
+
+    const step2 = await inject(adminCookie, {
+      method: "POST",
+      url: `/api/t/acme/tickets/${autoTicket.id}/transitions`,
+      payload: {
+        toStatusId: resolvedStatus,
+        expectedVersion: v2,
+        resolutionSummary: "Increased PgBouncer max_client_conn to 500 and recycled stuck connections.",
+      },
+    });
+    expect(step2.statusCode, step2.body).toBe(200);
+
+    let promotedTicketMemory = false;
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const memsRes = await inject(agentCookie, {
+        method: "GET",
+        url: "/api/t/acme/ai/memories?layer=episodic",
+      });
+      const items = (
+        memsRes.json() as { items: Array<{ memory_key: string | null; source_agent: string | null }> }
+      ).items;
+      if (
+        items.some(
+          (m) =>
+            m.memory_key === `episodic:ticket:${autoTicket.id}` &&
+            m.source_agent === "ticket_resolution",
+        )
+      ) {
+        promotedTicketMemory = true;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    expect(promotedTicketMemory).toBe(true);
   });
 });

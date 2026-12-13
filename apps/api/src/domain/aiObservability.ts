@@ -44,6 +44,8 @@ export async function getAiDashboardMetrics(
       awaiting_approval_runs: number;
       completed_runs: number;
       failed_runs: number;
+      helpful_runs: number;
+      inaccurate_runs: number;
       avg_duration_ms: number;
     }>(
       `select
@@ -52,6 +54,8 @@ export async function getAiDashboardMetrics(
          count(*) filter (where status = 'awaiting_approval')::int as awaiting_approval_runs,
          count(*) filter (where status = 'completed')::int as completed_runs,
          count(*) filter (where status in ('failed', 'budget_exceeded'))::int as failed_runs,
+         count(*) filter (where human_feedback = 'helpful')::int as helpful_runs,
+         count(*) filter (where human_feedback = 'inaccurate')::int as inaccurate_runs,
          coalesce(
            round(avg(extract(epoch from (coalesce(completed_at, updated_at) - coalesce(started_at, created_at))) * 1000))::int,
            0
@@ -215,6 +219,10 @@ export async function getAiDashboardMetrics(
   const memories = memoryRes.rows[0]!;
   const evals = evalRes.rows[0]!;
 
+  const feedbackTotal = runs.helpful_runs + runs.inaccurate_runs;
+  const humanAccuracyPercent =
+    feedbackTotal > 0 ? Number(((runs.helpful_runs / feedbackTotal) * 100).toFixed(1)) : null;
+
   return {
     periodDays: safeDays,
     summary: {
@@ -223,6 +231,9 @@ export async function getAiDashboardMetrics(
       awaiting_approval_runs: runs.awaiting_approval_runs,
       completed_runs: runs.completed_runs,
       failed_runs: runs.failed_runs,
+      helpful_runs: runs.helpful_runs,
+      inaccurate_runs: runs.inaccurate_runs,
+      human_accuracy_percent: humanAccuracyPercent,
       avg_duration_ms: runs.avg_duration_ms,
       total_tokens: Number(usage.total_input_tokens) + Number(usage.total_output_tokens),
       total_input_tokens: Number(usage.total_input_tokens),

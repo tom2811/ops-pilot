@@ -131,7 +131,11 @@ export async function buildApp(
   app.setNotFoundHandler((_req, reply) => reply.status(404).send({ error: "Not found" }));
 
   await app.register(authRoutes, { prefix: "/api/auth" });
-  await app.register(ticketRoutes, { prefix: "/api" });
+  await app.register(ticketRoutes, {
+    prefix: "/api",
+    aiProvider: options.aiProvider,
+    embeddingProvider: options.embeddingProvider,
+  });
   await app.register(configRoutes, { prefix: "/api" });
   await app.register(automationRoutes, { prefix: "/api/automation" });
   await app.register(notificationRoutes, { prefix: "/api" });

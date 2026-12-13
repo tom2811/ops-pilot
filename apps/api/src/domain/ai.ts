@@ -35,11 +35,11 @@ import {
   persistProposedApprovals,
   type AiApprovalRow,
 } from "./approvals.js";
-import { hybridSearchKnowledge, resolveEmbeddingProvider } from "./knowledge.js";
+import { resolveTenantAiRuntime } from "./aiSettings.js";
+import { hybridSearchKnowledge } from "./knowledge.js";
 import {
   recallTenantMemories,
   upsertEpisodicMemory,
-  upsertWorkingMemory,
   type AiMemoryRow,
 } from "./memory.js";
 import { assertCanRead, loadTicket } from "./tickets.js";
@@ -58,6 +58,10 @@ export type AiRunRow = {
   final_output: Record<string, unknown> | null;
   budget: ExecutionBudget;
   error: string | null;
+  human_feedback: "helpful" | "inaccurate" | null;
+  human_feedback_note: string | null;
+  human_feedback_by: string | null;
+  human_feedback_at: Date | null;
   started_at: Date | null;
   completed_at: Date | null;
   created_at: Date;
@@ -217,8 +221,17 @@ export function resolveAiProvider(override?: LLMProvider): LLMProvider | null {
   });
 }
 
-export function resolveModelRouter(defaultProvider: LLMProvider, override?: LLMProvider): ModelRouter {
-  if (override || !env.AI_REASONING_PROVIDER || !env.AI_REASONING_MODEL) {
+export function resolveModelRouter(
+  defaultProvider: LLMProvider,
+  override?: LLMProvider,
+  source?: "override" | "tenant_byok" | "server_default" | "disabled",
+): ModelRouter {
+  if (
+    override ||
+    source === "tenant_byok" ||
+    !env.AI_REASONING_PROVIDER ||
+    !env.AI_REASONING_MODEL
+  ) {
     return createModelRouter({ defaultProvider });
   }
   const reasoningProvider = createLLMProvider({
@@ -366,6 +379,7 @@ async function checkAiRateLimits(
   client: pg.PoolClient,
   tenantId: string,
   userId: string,
+  limits: { maxRunsPerHour: number; dailyTokenCap: number },
 ): Promise<void> {
   const [runsCount, tokensSum] = await Promise.all([
     client.query<{ count: number }>(
@@ -386,15 +400,15 @@ async function checkAiRateLimits(
   ]);
 
   const userRuns = runsCount.rows[0]?.count ?? 0;
-  if (userRuns >= env.AI_MAX_RUNS_PER_HOUR) {
+  if (userRuns >= limits.maxRunsPerHour) {
     throw new AppError(
       429,
-      `Hourly AI investigation limit (${env.AI_MAX_RUNS_PER_HOUR}/hour) reached. Try again later.`,
+      `Hourly AI investigation limit (${limits.maxRunsPerHour}/hour) reached. Try again later.`,
     );
   }
 
   const dailyTokens = Number(tokensSum.rows[0]?.total ?? "0");
-  if (dailyTokens >= env.AI_DAILY_TOKEN_CAP) {
+  if (dailyTokens >= limits.dailyTokenCap) {
     throw new AppError(429, "Daily workspace AI token budget reached. Try again tomorrow.");
   }
 }
@@ -624,28 +638,6 @@ async function persistRunOutcome(
       );
     }
 
-    if (outcome.workingMemory) {
-      await upsertWorkingMemory(client, {
-        tenantId,
-        runId,
-        ticketId,
-        snapshot: outcome.workingMemory,
-      });
-    }
-
-    if (
-      (outcome.status === "completed" || outcome.status === "awaiting_approval") &&
-      outcome.episodicWriteback
-    ) {
-      await upsertEpisodicMemory(client, {
-        tenantId,
-        runId,
-        ticketId,
-        episodic: outcome.episodicWriteback,
-        embeddingProvider,
-      });
-    }
-
     if (outcome.resolutionProposal && outcome.resolutionProposal.actions.length > 0) {
       await persistProposedApprovals(client, {
         tenantId,
@@ -723,46 +715,57 @@ export async function startTicketInvestigation(input: {
   correlationId: string;
   idempotencyKey?: string;
   mode?: "full" | "triage";
+  triggerSource?: "manual" | "outbox";
+  allowSystemTrigger?: boolean;
   providerOverride?: LLMProvider;
   embeddingProviderOverride?: EmbeddingProvider;
   onBackgroundError?: (error: unknown) => void;
 }): Promise<{ run: AiRunRow; deduped: boolean }> {
-  if (input.role === "employee") {
+  if (input.role === "employee" && !input.allowSystemTrigger) {
     forbidden("AI investigations are restricted to agents and administrators");
   }
 
-  const provider = resolveAiProvider(input.providerOverride);
-  if (!provider) {
-    throw new AppError(
-      503,
-      "AI investigations are not configured on this server. Set AI_ENABLED=true and LLM credentials.",
-    );
-  }
-
   const idempotencyKey = input.idempotencyKey?.trim() || `manual:${input.ticketId}:${randomUUID()}`;
+  const triggerSource = input.triggerSource ?? "manual";
 
-  const { run, deduped } = await withTenant(input.tenantId, input.userId, async (client) => {
+  const { run, deduped, runtime } = await withTenant(input.tenantId, input.userId, async (client) => {
+    const resolved = await resolveTenantAiRuntime(client, input.tenantId, {
+      aiProvider: input.providerOverride,
+      embeddingProvider: input.embeddingProviderOverride,
+    });
+    if (!resolved.provider) {
+      throw new AppError(
+        503,
+        "AI investigations are not configured for this workspace. Configure an AI provider in AI operations settings.",
+      );
+    }
+
     const ticket = await loadTicket(client, input.tenantId, input.ticketId);
     if (!ticket) notFound("Ticket not found");
-    await assertCanRead(client, ticket, input.userId, input.role);
+    if (!input.allowSystemTrigger) {
+      await assertCanRead(client, ticket, input.userId, input.role);
+    }
 
     const existing = await client.query<AiRunRow>(
       `select * from ai.ai_runs where tenant_id = $1 and idempotency_key = $2`,
       [input.tenantId, idempotencyKey],
     );
     if (existing.rows[0]) {
-      return { run: existing.rows[0], deduped: true };
+      return { run: existing.rows[0], deduped: true, runtime: resolved };
     }
 
-    await checkAiRateLimits(client, input.tenantId, input.userId);
+    await checkAiRateLimits(client, input.tenantId, input.userId, {
+      maxRunsPerHour: resolved.maxRunsPerHour,
+      dailyTokenCap: resolved.dailyTokenCap,
+    });
 
     const created = await client.query<AiRunRow>(
       `insert into ai.ai_runs
         (tenant_id, ticket_id, requested_by_user_id, trigger_source, idempotency_key,
          correlation_id, status, current_node, started_at)
-       values ($1, $2, $3, 'manual', $4, $5, 'running', 'fetch_incident_context', now())
+       values ($1, $2, $3, $4, $5, $6, 'running', 'fetch_incident_context', now())
        returning *`,
-      [input.tenantId, input.ticketId, input.userId, idempotencyKey, input.correlationId],
+      [input.tenantId, input.ticketId, input.userId, triggerSource, idempotencyKey, input.correlationId],
     );
     const createdRun = created.rows[0]!;
 
@@ -774,17 +777,24 @@ export async function startTicketInvestigation(input: {
       "ticket",
       input.ticketId,
       null,
-      { runId: createdRun.id, provider: provider.providerName, model: provider.model },
+      {
+        runId: createdRun.id,
+        provider: resolved.provider.providerName,
+        model: resolved.provider.model,
+        source: resolved.source,
+        triggerSource,
+      },
       input.correlationId,
     );
 
-    return { run: createdRun, deduped: false };
+    return { run: createdRun, deduped: false, runtime: resolved };
   });
 
-  if (!deduped) {
-    const embeddingProvider = resolveEmbeddingProvider(input.embeddingProviderOverride);
-    const providerRouter = resolveModelRouter(provider, input.providerOverride);
-    const mode = input.mode ?? "full";
+  if (!deduped && runtime.provider) {
+    const provider = runtime.provider;
+    const embeddingProvider = runtime.embeddingProvider;
+    const providerRouter = resolveModelRouter(provider, input.providerOverride, runtime.source);
+    const mode = input.mode ?? runtime.defaultMode;
     void (async () => {
       try {
         const disabledRes = await withTenant(input.tenantId, input.userId, (client) =>
@@ -1025,4 +1035,125 @@ export async function getAiRunDetail(
     run_memories: runMemRes.rows,
     approvals,
   };
+}
+
+export async function submitAiRunFeedback(
+  client: pg.PoolClient,
+  input: {
+    tenantId: string;
+    userId: string;
+    role: Role;
+    runId: string;
+    feedback: "helpful" | "inaccurate";
+    note?: string;
+    correlationId: string;
+    embeddingProvider?: EmbeddingProvider | null;
+  },
+): Promise<{ run: AiRunRow; memoryPromoted: boolean }> {
+  if (input.role === "employee") {
+    forbidden("AI feedback requires agent or administrator role");
+  }
+
+  const runRes = await client.query<AiRunRow>(
+    `select * from ai.ai_runs where tenant_id = $1 and id = $2 for update`,
+    [input.tenantId, input.runId],
+  );
+  const existing = runRes.rows[0];
+  if (!existing) notFound("AI investigation run not found");
+
+  const note = input.note?.trim() || null;
+  const updatedRes = await client.query<AiRunRow>(
+    `update ai.ai_runs
+     set human_feedback = $3,
+         human_feedback_note = $4,
+         human_feedback_by = $5,
+         human_feedback_at = now(),
+         updated_at = now()
+     where tenant_id = $1 and id = $2
+     returning *`,
+    [input.tenantId, existing.id, input.feedback, note, input.userId],
+  );
+  const updated = updatedRes.rows[0]!;
+
+  const memoryKey = `episodic:run:${existing.id}`;
+  let memoryPromoted = false;
+
+  if (input.feedback === "helpful") {
+    const ticketRes = await client.query<{ number: string; subject: string; category_slug: string }>(
+      `select t.number, t.subject, c.slug as category_slug
+       from tickets t
+       join categories c on c.tenant_id = t.tenant_id and c.id = t.category_id
+       where t.tenant_id = $1 and t.id = $2`,
+      [input.tenantId, existing.ticket_id],
+    );
+    const settingsRes = await client.query<{ ticket_prefix: string }>(
+      `select ticket_prefix from tenant_settings where tenant_id = $1`,
+      [input.tenantId],
+    );
+    const ticket = ticketRes.rows[0];
+    const finalOutput = existing.final_output as {
+      diagnosis?: DiagnosisResult | null;
+      triage?: TriageResult | null;
+    } | null;
+    const diagnosis = finalOutput?.diagnosis ?? null;
+    const triage = existing.triage_output ?? finalOutput?.triage ?? null;
+
+    if (ticket && (diagnosis || triage)) {
+      const ticketNumber = formatTicketNumber(settingsRes.rows[0]?.ticket_prefix ?? "OPS", ticket.number);
+      const rootCause = diagnosis?.rootCause ?? triage?.summary ?? ticket.subject;
+      const recommendedActions = diagnosis?.recommendedActions ?? [];
+      await upsertEpisodicMemory(client, {
+        tenantId: input.tenantId,
+        runId: existing.id,
+        ticketId: existing.ticket_id,
+        episodic: {
+          memoryKey,
+          title: `${ticketNumber}: ${ticket.subject}`.slice(0, 220),
+          summary: [
+            `Verified incident ${ticketNumber}: ${ticket.subject}.`,
+            `Confirmed root cause: ${rootCause}`,
+            recommendedActions.length > 0 ? `Actions: ${recommendedActions.slice(0, 3).join("; ")}.` : "",
+            note ? `Engineer note: ${note}` : "",
+          ]
+            .filter(Boolean)
+            .join(" ")
+            .slice(0, 1800),
+          content: {
+            ticketNumber,
+            rootCause,
+            verdict: "approved",
+            confidence: diagnosis?.confidence ?? triage?.confidence ?? 0.9,
+            recommendedActions: recommendedActions.slice(0, 6),
+            failedApproaches: [],
+            specialistHypotheses: [],
+          },
+          tags: [ticket.category_slug, "verified"].filter(Boolean),
+          confidence: Math.max(0.85, diagnosis?.confidence ?? triage?.confidence ?? 0.9),
+          sourceAgent: "human_verified",
+        },
+        embeddingProvider: input.embeddingProvider,
+      });
+      memoryPromoted = true;
+    }
+  } else {
+    // Prevent inaccurate diagnoses from polluting future episodic recall
+    await client.query(
+      `delete from ai.ai_memories where tenant_id = $1 and memory_key = $2`,
+      [input.tenantId, memoryKey],
+    );
+  }
+
+  await writeAudit(
+    client,
+    input.tenantId,
+    { id: input.userId, role: input.role },
+    "ai.run_feedback",
+    "ai_run",
+    existing.id,
+    { human_feedback: existing.human_feedback },
+    { human_feedback: input.feedback, note, memoryPromoted },
+    input.correlationId,
+  );
+
+  return { run: updated, memoryPromoted };
 }

@@ -1,23 +1,27 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { EmbeddingProvider, LLMProvider } from "@opspilot/ai";
-import { requireAuth, requireTenant } from "../auth.js";
+import { requireAuth, requirePermission, requireTenant } from "../auth.js";
 import { withTenant } from "../db.js";
-import { env } from "../env.js";
 import { forbidden } from "../errors.js";
 import {
   getAiRunDetail,
   listTicketAiRuns,
-  resolveAiProvider,
   startTicketInvestigation,
+  submitAiRunFeedback,
 } from "../domain/ai.js";
+import {
+  getTenantAiSettingsView,
+  resolveTenantAiRuntime,
+  testTenantAiConnection,
+  upsertTenantAiSettings,
+} from "../domain/aiSettings.js";
 import {
   getAiDashboardMetrics,
   listAgentDefinitions,
   updateAgentDefinition,
 } from "../domain/aiObservability.js";
 import { decideApproval, listApprovals } from "../domain/approvals.js";
-import { resolveEmbeddingProvider } from "../domain/knowledge.js";
 import {
   createCuratedMemory,
   deleteTenantMemory,
@@ -66,6 +70,30 @@ const startBody = z
     mode: z.enum(["full", "triage"]).optional(),
   })
   .optional();
+const runFeedbackBody = z.object({
+  feedback: z.enum(["helpful", "inaccurate"]),
+  note: z.string().max(500).optional(),
+});
+const aiProviderEnum = z.enum(["gemini", "ollama", "groq", "vllm", "openai", "openrouter"]);
+const updateSettingsBody = z.object({
+  aiEnabled: z.boolean(),
+  provider: aiProviderEnum,
+  model: z.string().trim().min(1).max(120),
+  baseUrl: z.string().trim().max(400).nullable().optional(),
+  embeddingModel: z.string().trim().max(120).nullable().optional(),
+  apiKey: z.string().max(400).optional(),
+  clearApiKey: z.boolean().optional(),
+  defaultMode: z.enum(["triage", "full"]).default("triage"),
+  autoTriageOnCreate: z.boolean().default(false),
+  maxRunsPerHour: z.coerce.number().int().min(1).max(500).default(10),
+  dailyTokenCap: z.coerce.number().int().min(1000).max(50_000_000).default(250_000),
+});
+const testSettingsBody = z.object({
+  provider: aiProviderEnum,
+  model: z.string().trim().min(1).max(120),
+  baseUrl: z.string().trim().max(400).nullable().optional(),
+  apiKey: z.string().max(400).optional(),
+});
 
 function context(req: {
   authUser?: { id: string };
@@ -88,17 +116,69 @@ export async function aiRoutes(
   app.addHook("preHandler", requireTenant);
 
   app.get("/t/:tenantSlug/ai/status", async (req) => {
-    const { role } = context(req);
+    const { userId, tenantId, role } = context(req);
     if (role === "employee") forbidden("AI status requires agent or administrator role");
-    const provider = resolveAiProvider(options.aiProvider);
-    return {
-      enabled: Boolean(provider),
-      provider: provider?.providerName ?? env.LLM_PROVIDER,
-      model: provider?.model ?? env.LLM_MODEL,
-      max_runs_per_hour: env.AI_MAX_RUNS_PER_HOUR,
-      daily_token_cap: env.AI_DAILY_TOKEN_CAP,
-    };
+    return withTenant(tenantId, userId, async (client) => {
+      const runtime = await resolveTenantAiRuntime(client, tenantId, options);
+      return {
+        enabled: runtime.enabled,
+        source: runtime.source,
+        provider: runtime.providerName,
+        model: runtime.model,
+        default_mode: runtime.defaultMode,
+        auto_triage_on_create: runtime.autoTriageOnCreate,
+        max_runs_per_hour: runtime.maxRunsPerHour,
+        daily_token_cap: runtime.dailyTokenCap,
+      };
+    });
   });
+
+  app.get(
+    "/t/:tenantSlug/ai/settings",
+    { preHandler: requirePermission("config.manage") },
+    async (req) => {
+      const { userId, tenantId } = context(req);
+      return withTenant(tenantId, userId, (client) => getTenantAiSettingsView(client, tenantId));
+    },
+  );
+
+  app.put(
+    "/t/:tenantSlug/ai/settings",
+    { preHandler: requirePermission("config.manage") },
+    async (req) => {
+      const { userId, tenantId, role } = context(req);
+      const settings = updateSettingsBody.parse(req.body);
+      return withTenant(tenantId, userId, (client) =>
+        upsertTenantAiSettings(client, {
+          tenantId,
+          userId,
+          role,
+          correlationId: req.correlationId,
+          settings,
+        }),
+      );
+    },
+  );
+
+  app.post(
+    "/t/:tenantSlug/ai/settings/test",
+    { preHandler: requirePermission("config.manage") },
+    async (req) => {
+      const { userId, tenantId, role } = context(req);
+      const body = testSettingsBody.parse(req.body);
+      return withTenant(tenantId, userId, (client) =>
+        testTenantAiConnection(client, {
+          tenantId,
+          role,
+          provider: body.provider,
+          model: body.model,
+          baseUrl: body.baseUrl,
+          apiKey: body.apiKey,
+          providerOverride: options.aiProvider,
+        }),
+      );
+    },
+  );
 
   app.post("/t/:tenantSlug/tickets/:ticketId/ai/investigations", async (req, reply) => {
     const { userId, tenantId, tenantSlug, role } = context(req);
@@ -141,6 +221,26 @@ export async function aiRoutes(
     return withTenant(tenantId, userId, (client) => getAiRunDetail(client, tenantId, runId));
   });
 
+  app.post("/t/:tenantSlug/ai/runs/:runId/feedback", async (req) => {
+    const { userId, tenantId, role } = context(req);
+    if (role === "employee") forbidden("AI feedback requires agent or administrator role");
+    const { runId } = runParams.parse(req.params);
+    const body = runFeedbackBody.parse(req.body);
+    return withTenant(tenantId, userId, async (client) => {
+      const runtime = await resolveTenantAiRuntime(client, tenantId, options);
+      return submitAiRunFeedback(client, {
+        tenantId,
+        userId,
+        role,
+        runId,
+        feedback: body.feedback,
+        note: body.note,
+        correlationId: req.correlationId,
+        embeddingProvider: runtime.embeddingProvider,
+      });
+    });
+  });
+
   app.get("/t/:tenantSlug/ai/memories", async (req) => {
     const { userId, tenantId, role } = context(req);
     if (role === "employee") forbidden("AI operational memory requires agent or administrator role");
@@ -160,9 +260,9 @@ export async function aiRoutes(
     const { userId, tenantId, role } = context(req);
     if (role === "employee") forbidden("AI operational memory requires agent or administrator role");
     const body = createMemoryBody.parse(req.body);
-    const embeddingProvider = resolveEmbeddingProvider(options.embeddingProvider);
-    const memory = await withTenant(tenantId, userId, (client) =>
-      createCuratedMemory(client, {
+    const memory = await withTenant(tenantId, userId, async (client) => {
+      const runtime = await resolveTenantAiRuntime(client, tenantId, options);
+      return createCuratedMemory(client, {
         tenantId,
         userId,
         role,
@@ -173,9 +273,9 @@ export async function aiRoutes(
         content: body.content,
         tags: body.tags,
         confidence: body.confidence,
-        embeddingProvider,
-      }),
-    );
+        embeddingProvider: runtime.embeddingProvider,
+      });
+    });
     return reply.status(201).send({ memory });
   });
 
