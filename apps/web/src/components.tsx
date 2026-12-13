@@ -53,7 +53,11 @@ export function EmptyState({ title, children }: { title: string; children?: Reac
 
 export function ErrorAlert({ message }: { message: string | null }) {
   if (!message) return null;
-  return <div className="alert error">{message}</div>;
+  return (
+    <div className="alert error" role="alert">
+      {message}
+    </div>
+  );
 }
 
 export function CardSkeleton({ label = "Loading…" }: { label?: string }) {
@@ -262,13 +266,13 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           <p className="muted" style={{ fontSize: "0.9rem", marginBottom: 20 }}>
             An unexpected error occurred in this view. Your session and workspace data are safe.
           </p>
-          <div style={{ display: "flex", gap: 10, justifyContent: "center", marginBottom: 16 }}>
-            <button type="button" className="btn primary" onClick={this.reset}>
+          <div className="ai-panel-actions" style={{ justifyContent: "center", marginBottom: 16 }}>
+            <button type="button" className="button" onClick={this.reset}>
               Try again
             </button>
             <button
               type="button"
-              className="btn secondary"
+              className="button secondary"
               onClick={() => window.location.reload()}
             >
               Reload application
@@ -281,10 +285,11 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                 style={{
                   marginTop: 8,
                   padding: 12,
-                  background: "var(--subtle-bg, rgba(0, 0, 0, 0.04))",
+                  background: "var(--surface-2)",
+                  border: "1px solid var(--hairline)",
                   borderRadius: 6,
                   overflowX: "auto",
-                  fontFamily: "monospace",
+                  fontFamily: "var(--font-mono)",
                 }}
               >
                 {this.state.error.message}

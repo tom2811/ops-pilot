@@ -10,7 +10,7 @@ function severityTone(severity: string): string {
     case "high":
       return "priority-orange";
     case "medium":
-      return "priority-amber";
+      return "priority-orange";
     default:
       return "priority-gray";
   }
@@ -298,6 +298,16 @@ export function AiInvestigationPanel({
             <span className="muted small">{formatDate(activeRun.created_at)}</span>
           </div>
 
+          {isRunning && (
+            <div className="ai-live-banner" role="status" aria-live="polite">
+              <span className="ai-live-dot" aria-hidden="true" />
+              <span>
+                Running AI analysis
+                {activeRun.current_node ? ` - ${humanize(activeRun.current_node)}` : "..."}
+              </span>
+            </div>
+          )}
+
           {activeRun.error && <ErrorAlert message={activeRun.error} />}
 
           {diagnosis && (
@@ -374,7 +384,7 @@ export function AiInvestigationPanel({
                           item.risk_level === "high"
                             ? "priority-red"
                             : item.risk_level === "medium"
-                              ? "priority-amber"
+                              ? "priority-orange"
                               : "subtle"
                         }`}
                       >
@@ -617,6 +627,7 @@ export function AiInvestigationPanel({
                 <button
                   type="button"
                   className={`button small ${activeRun.human_feedback === "helpful" ? "" : "secondary"}`}
+                  aria-pressed={activeRun.human_feedback === "helpful"}
                   disabled={submittingFeedback}
                   onClick={() => void handleFeedback("helpful")}
                 >
@@ -627,6 +638,7 @@ export function AiInvestigationPanel({
                 <button
                   type="button"
                   className={`button small ${activeRun.human_feedback === "inaccurate" ? "danger" : "secondary"}`}
+                  aria-pressed={activeRun.human_feedback === "inaccurate"}
                   disabled={submittingFeedback}
                   onClick={() => void handleFeedback("inaccurate")}
                 >

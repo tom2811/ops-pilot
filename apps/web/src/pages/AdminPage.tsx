@@ -489,20 +489,9 @@ export function AdminPage() {
       <ErrorAlert message={error} />
 
       {!canManage && (
-        <div
-          className="card"
-          style={{
-            marginBottom: 16,
-            background: "rgba(56, 139, 253, 0.1)",
-            border: "1px solid rgba(88, 166, 255, 0.35)",
-            padding: "12px 18px",
-            borderRadius: 8,
-          }}
-        >
-          <strong style={{ color: "var(--accent-blue, #58a6ff)", display: "flex", alignItems: "center", gap: 8 }}>
-            Read-Only Reviewer Mode
-          </strong>
-          <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--text-muted, #8b949e)" }}>
+        <div className="callout info">
+          <strong>Read-only reviewer mode</strong>
+          <p>
             Workspace settings, SLA policies, routing rules, and notification templates are displayed in read-only inspection mode. Modifications require the config.manage permission.
           </p>
         </div>
@@ -1472,9 +1461,9 @@ export function AdminPage() {
         <h3>Email Delivery & Channels</h3>
       </div>
 
-      <div className="grid two-columns" style={{ marginBottom: "20px" }}>
+      <div className="two-col-grid" style={{ marginBottom: "20px" }}>
         <section className="card" id="smtp">
-          <div className="card-head">
+          <div className="section-heading">
             <div>
               <h2>Outbound SMTP Service</h2>
               <p className="muted">Transactional mail delivery via Resend / SMTP worker.</p>
@@ -1487,7 +1476,7 @@ export function AdminPage() {
             </span>
           </div>
           <div className="stack" style={{ gap: "12px", marginTop: "12px" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", borderBottom: "1px solid var(--border)", paddingBottom: "8px" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: "12px", borderBottom: "1px solid var(--hairline)", paddingBottom: "8px" }}>
               <span className="muted">SMTP Provider</span>
               <strong>
                 {config.email?.smtp_host
@@ -1495,25 +1484,25 @@ export function AdminPage() {
                   : "Not configured"}
               </strong>
             </div>
-            <div style={{ display: "flex", justifyContent: "space-between", borderBottom: "1px solid var(--border)", paddingBottom: "8px" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: "12px", borderBottom: "1px solid var(--hairline)", paddingBottom: "8px" }}>
               <span className="muted">Sender Address</span>
               <strong>{config.email?.from_address ?? "Not configured"}</strong>
             </div>
-            <div style={{ display: "flex", justifyContent: "space-between", borderBottom: "1px solid var(--border)", paddingBottom: "8px" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: "12px", borderBottom: "1px solid var(--hairline)", paddingBottom: "8px" }}>
               <span className="muted">Delivery Queue</span>
-              <span>Worker active · Automatic retry</span>
+              <span>Worker active - Automatic retry</span>
             </div>
-            <div style={{ display: "flex", justifyContent: "space-between" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: "12px" }}>
               <span className="muted">Security</span>
               <span>
-                {config.email?.smtp_secure ? "TLS on connect" : "STARTTLS when available"} · Credentials from environment
+                {config.email?.smtp_secure ? "TLS on connect" : "STARTTLS when available"} - Credentials from environment
               </span>
             </div>
           </div>
         </section>
 
         <section className="card" id="inbound-email">
-          <div className="card-head">
+          <div className="section-heading">
             <div>
               <h2>Inbound Email Intake</h2>
               <p className="muted">Convert incoming emails directly into tracked support tickets.</p>
@@ -1526,7 +1515,7 @@ export function AdminPage() {
             </span>
           </div>
           <div className="stack" style={{ gap: "12px", marginTop: "12px" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", borderBottom: "1px solid var(--border)", paddingBottom: "8px" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: "12px", borderBottom: "1px solid var(--hairline)", paddingBottom: "8px" }}>
               <span className="muted">Support Address</span>
               <strong>
                 {config.email?.inbound_domain
@@ -1534,15 +1523,15 @@ export function AdminPage() {
                   : "Set INBOUND_EMAIL_DOMAIN"}
               </strong>
             </div>
-            <div style={{ display: "flex", justifyContent: "space-between", borderBottom: "1px solid var(--border)", paddingBottom: "8px" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: "12px", borderBottom: "1px solid var(--hairline)", paddingBottom: "8px" }}>
               <span className="muted">Webhook Endpoint</span>
               <code>/api/t/{tenantSlug}/inbound/email</code>
             </div>
-            <div style={{ display: "flex", justifyContent: "space-between", borderBottom: "1px solid var(--border)", paddingBottom: "8px" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: "12px", borderBottom: "1px solid var(--hairline)", paddingBottom: "8px" }}>
               <span className="muted">Thread Matching</span>
               <span>RFC 5322 In-Reply-To & Subject headers</span>
             </div>
-            <div style={{ display: "flex", justifyContent: "space-between" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: "12px" }}>
               <span className="muted">User Provisioning</span>
               <span>Automatic requester onboarding</span>
             </div>
@@ -1672,8 +1661,8 @@ function TemplateEditor({
         ) : (
           <span className="badge subtle">Read-only template</span>
         )}
-        {saved && <span className="muted small">Saved</span>}
-        {error && <span className="error-text small">{error}</span>}
+        {saved && <span className="muted small" role="status">Saved</span>}
+        {error && <span className="danger small" role="alert">{error}</span>}
       </div>
     </form>
   );

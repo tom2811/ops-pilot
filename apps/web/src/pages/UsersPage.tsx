@@ -266,20 +266,9 @@ export function UsersPage() {
       </PageHeader>
       <ErrorAlert message={error} />
       {!canManage && (
-        <div
-          className="card"
-          style={{
-            marginBottom: 16,
-            background: "rgba(56, 139, 253, 0.1)",
-            border: "1px solid rgba(88, 166, 255, 0.35)",
-            padding: "12px 18px",
-            borderRadius: 8,
-          }}
-        >
-          <strong style={{ color: "var(--accent-blue, #58a6ff)", display: "flex", alignItems: "center", gap: 8 }}>
-            Read-Only Reviewer Mode
-          </strong>
-          <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--text-muted, #8b949e)" }}>
+        <div className="callout info">
+          <strong>Read-only reviewer mode</strong>
+          <p>
             Team roster and roles are displayed in read-only inspection mode. User invitations, role modifications, and team assignments are restricted to Tenant Administrators.
           </p>
         </div>
@@ -538,9 +527,11 @@ export function UsersPage() {
           <h2>Custom roles</h2>
           <div className="panel-actions">
             <span className="badge subtle">{roles.length}</span>
-            <button type="button" className="button secondary small" onClick={startRoleCreate}>
-              New role
-            </button>
+            {canManage && (
+              <button type="button" className="button secondary small" onClick={startRoleCreate}>
+                New role
+              </button>
+            )}
           </div>
         </div>
         {roles.length === 0 ? (
@@ -549,7 +540,7 @@ export function UsersPage() {
           <div className="table-wrap">
             <table className="compact">
               <thead>
-                <tr><th>Role</th><th>Base role</th><th>Members</th><th>Permissions</th><th /></tr>
+                <tr><th>Role</th><th>Base role</th><th>Members</th><th>Permissions</th>{canManage && <th />}</tr>
               </thead>
               <tbody>
                 {roles.map((role) => (
@@ -562,16 +553,18 @@ export function UsersPage() {
                         ? "No extra permissions"
                         : role.permissions.map((permission) => humanize(permission.replace(".", " "))).join(", ")}
                     </td>
-                    <td>
-                      <div className="role-actions">
-                        <button className="button ghost small" disabled={busy} onClick={() => startRoleEdit(role)}>
-                          Edit
-                        </button>
-                        <button className="button ghost small" disabled={busy} onClick={() => void deleteRole(role)}>
-                          Delete
-                        </button>
-                      </div>
-                    </td>
+                    {canManage && (
+                      <td>
+                        <div className="role-actions">
+                          <button className="button ghost small" disabled={busy} onClick={() => startRoleEdit(role)}>
+                            Edit
+                          </button>
+                          <button className="button ghost small" disabled={busy} onClick={() => void deleteRole(role)}>
+                            Delete
+                          </button>
+                        </div>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Link,
   Navigate,
@@ -13,25 +13,39 @@ import {
 import { humanize } from "./api.js";
 import { hasSessionHint, useAuth } from "./auth.js";
 import type { User } from "./types.js";
-import { ErrorBoundary, PageSkeleton } from "./components.js";
+import { CardSkeleton, ErrorBoundary, PageSkeleton } from "./components.js";
 import { Icon, BrandMark, Menu, ThemeToggle, useTheme, type IconName } from "./ui.js";
-import { AccountPage } from "./pages/AccountPage.js";
-import { AdminPage } from "./pages/AdminPage.js";
-import { AuditLogPage } from "./pages/AuditLogPage.js";
-import { EmailLogsPage } from "./pages/EmailLogsPage.js";
-import { InvitationPage } from "./pages/InvitationPage.js";
 import { LoginPage } from "./pages/LoginPage.js";
-import { FeedbackPage } from "./pages/FeedbackPage.js";
-import { ForgotPasswordPage, ResetPasswordPage } from "./pages/PasswordPages.js";
-import { OverviewPage } from "./pages/OverviewPage.js";
-import { PlatformPage } from "./pages/PlatformPage.js";
-import { ReportsPage } from "./pages/ReportsPage.js";
-import { TicketDetailPage } from "./pages/TicketDetailPage.js";
-import { TicketsPage } from "./pages/TicketsPage.js";
-import { UsersPage } from "./pages/UsersPage.js";
-import { KnowledgeBasePage } from "./pages/KnowledgeBasePage.js";
-import { ApprovalCenterPage } from "./pages/ApprovalCenterPage.js";
-import { AiDashboardPage } from "./pages/AiDashboardPage.js";
+
+const AccountPage = lazy(() => import("./pages/AccountPage.js").then((m) => ({ default: m.AccountPage })));
+const AdminPage = lazy(() => import("./pages/AdminPage.js").then((m) => ({ default: m.AdminPage })));
+const AuditLogPage = lazy(() => import("./pages/AuditLogPage.js").then((m) => ({ default: m.AuditLogPage })));
+const EmailLogsPage = lazy(() => import("./pages/EmailLogsPage.js").then((m) => ({ default: m.EmailLogsPage })));
+const InvitationPage = lazy(() => import("./pages/InvitationPage.js").then((m) => ({ default: m.InvitationPage })));
+const FeedbackPage = lazy(() => import("./pages/FeedbackPage.js").then((m) => ({ default: m.FeedbackPage })));
+const ForgotPasswordPage = lazy(() =>
+  import("./pages/PasswordPages.js").then((m) => ({ default: m.ForgotPasswordPage })),
+);
+const ResetPasswordPage = lazy(() =>
+  import("./pages/PasswordPages.js").then((m) => ({ default: m.ResetPasswordPage })),
+);
+const OverviewPage = lazy(() => import("./pages/OverviewPage.js").then((m) => ({ default: m.OverviewPage })));
+const PlatformPage = lazy(() => import("./pages/PlatformPage.js").then((m) => ({ default: m.PlatformPage })));
+const ReportsPage = lazy(() => import("./pages/ReportsPage.js").then((m) => ({ default: m.ReportsPage })));
+const TicketDetailPage = lazy(() =>
+  import("./pages/TicketDetailPage.js").then((m) => ({ default: m.TicketDetailPage })),
+);
+const TicketsPage = lazy(() => import("./pages/TicketsPage.js").then((m) => ({ default: m.TicketsPage })));
+const UsersPage = lazy(() => import("./pages/UsersPage.js").then((m) => ({ default: m.UsersPage })));
+const KnowledgeBasePage = lazy(() =>
+  import("./pages/KnowledgeBasePage.js").then((m) => ({ default: m.KnowledgeBasePage })),
+);
+const ApprovalCenterPage = lazy(() =>
+  import("./pages/ApprovalCenterPage.js").then((m) => ({ default: m.ApprovalCenterPage })),
+);
+const AiDashboardPage = lazy(() =>
+  import("./pages/AiDashboardPage.js").then((m) => ({ default: m.AiDashboardPage })),
+);
 
 function TenantLayoutSkeleton({
   collapsed,
@@ -67,9 +81,12 @@ function TenantLayoutSkeleton({
             <p className="sb-label">Workspace</p>
             <div className="sb-item" style={{ opacity: 0.6 }}><Icon name="overview" /><span className="sb-item-label">Overview</span></div>
             <div className="sb-item" style={{ opacity: 0.6 }}><Icon name="ticket" /><span className="sb-item-label">Tickets</span></div>
+            <div className="sb-item" style={{ opacity: 0.6 }}><Icon name="book" /><span className="sb-item-label">Knowledge base</span></div>
+            <div className="sb-item" style={{ opacity: 0.6 }}><Icon name="check" /><span className="sb-item-label">Approvals</span></div>
           </div>
           <div>
             <p className="sb-label">Insights</p>
+            <div className="sb-item" style={{ opacity: 0.6 }}><Icon name="ai" /><span className="sb-item-label">AI operations</span></div>
             <div className="sb-item" style={{ opacity: 0.6 }}><Icon name="reports" /><span className="sb-item-label">Reports</span></div>
             <div className="sb-item" style={{ opacity: 0.6 }}><Icon name="audit" /><span className="sb-item-label">Audit log</span></div>
             <div className="sb-item" style={{ opacity: 0.6 }}><Icon name="email" /><span className="sb-item-label">Email logs</span></div>
@@ -331,7 +348,7 @@ function TenantLayout() {
       label: "Insights",
       items: [
         ...(membership.role !== "employee"
-          ? [makeItem("ai-dashboard", "AI operations", "reports")]
+          ? [makeItem("ai-dashboard", "AI operations", "ai")]
           : []),
         ...(can("reports.view") ? [makeItem("reports", "Reports", "reports")] : []),
         ...(can("audit.view") ? [makeItem("audit", "Audit log", "audit")] : []),
@@ -353,6 +370,9 @@ function TenantLayout() {
 
   return (
     <div className={`app-shell ${drawerOpen ? "drawer-open" : ""} ${collapsed ? "is-collapsed" : ""}`.trim()}>
+      <a className="skip-link" href="#main-content">
+        Skip to main content
+      </a>
       <aside className="sidebar" id="app-sidebar" aria-label="Main navigation">
         <div className="sb-brand">
           <BrandMark />
@@ -506,9 +526,11 @@ function TenantLayout() {
             </div>
           </div>
         </header>
-        <main className="page">
+        <main className="page" id="main-content" tabIndex={-1}>
           <ErrorBoundary fallbackTitle="Could not load view">
-            <Outlet />
+            <Suspense fallback={<PageSkeleton rows={5} cols={4} label="Loading view" />}>
+              <Outlet />
+            </Suspense>
           </ErrorBoundary>
         </main>
       </div>
@@ -596,7 +618,8 @@ function NotFound() {
 export function App() {
   return (
     <ErrorBoundary fallbackTitle="Application error">
-      <Routes>
+      <Suspense fallback={<CardSkeleton label="Loading application" />}>
+        <Routes>
         <Route path="/" element={<HomeRedirect />} />
         <Route path="/login" element={<LoginPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
@@ -634,7 +657,8 @@ export function App() {
           <Route path="ai-dashboard" element={<AiDashboardPage />} />
         </Route>
         <Route path="*" element={<NotFound />} />
-      </Routes>
+        </Routes>
+      </Suspense>
     </ErrorBoundary>
   );
 }

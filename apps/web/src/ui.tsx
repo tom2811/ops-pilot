@@ -144,6 +144,26 @@ const ICONS = {
       <path d="M8 7h8M8 11h6" />
     </>
   ),
+  ai: (
+    <>
+      <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z" />
+      <path d="M18.5 16l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7.7-1.8Z" />
+    </>
+  ),
+  eye: (
+    <>
+      <path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z" />
+      <circle cx="12" cy="12" r="2.75" />
+    </>
+  ),
+  eyeOff: (
+    <>
+      <path d="M3 3l18 18" />
+      <path d="M10.6 10.7a2.75 2.75 0 0 0 3.7 3.7" />
+      <path d="M9.4 5.8A9.8 9.8 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a16.7 16.7 0 0 1-3.3 4.1" />
+      <path d="M6.4 7.7A16.5 16.5 0 0 0 2.5 12s3.5 6.5 9.5 6.5c1.3 0 2.6-.3 3.7-.8" />
+    </>
+  ),
 } as const;
 
 export type IconName = keyof typeof ICONS;
@@ -198,6 +218,20 @@ export function InfoTooltip({
     setOpen(false);
   };
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    const onScroll = () => setOpen(false);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [open]);
+
   return (
     <>
       <button
@@ -208,7 +242,9 @@ export function InfoTooltip({
         onMouseLeave={hide}
         onFocus={show}
         onBlur={hide}
+        onClick={() => (open ? hide() : show())}
         aria-label={text}
+        aria-expanded={open}
       >
         <Icon name={icon === "alert" ? "alert" : "info"} />
       </button>

@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { api, errorMessage, formatDate, humanize, post, put } from "../api.js";
 import { useAuth } from "../auth.js";
 import { EmptyState, ErrorAlert, PageHeader, PageSkeleton } from "../components.js";
+import { Icon } from "../ui.js";
 import type { AiDashboardMetrics, AiProviderType, AiTenantSettings } from "../types.js";
 
 const PROVIDER_DEFAULTS: Record<AiProviderType, { label: string; model: string; needsKey: boolean; baseUrlHint: string }> = {
@@ -64,6 +65,7 @@ export function AiDashboardPage() {
   const [model, setModel] = useState("gemini-2.5-flash");
   const [baseUrl, setBaseUrl] = useState("");
   const [apiKeyInput, setApiKeyInput] = useState("");
+  const [showApiKey, setShowApiKey] = useState(false);
   const [defaultMode, setDefaultMode] = useState<"triage" | "full">("triage");
   const [autoTriageOnCreate, setAutoTriageOnCreate] = useState(false);
   const [maxRunsPerHour, setMaxRunsPerHour] = useState(10);
@@ -210,12 +212,13 @@ export function AiDashboardPage() {
         eyebrow="Insights"
         title="AI Operations"
         actions={
-          <div className="ai-panel-actions">
+          <div className="ai-panel-actions" role="group" aria-label="Telemetry period">
             {[7, 30, 90].map((d) => (
               <button
                 key={d}
                 type="button"
                 className={`button small ${days === d ? "" : "secondary"}`}
+                aria-pressed={days === d}
                 onClick={() => setDays(d)}
               >
                 {d}d
@@ -349,19 +352,30 @@ export function AiDashboardPage() {
 
                   <label>
                     {providerMeta.needsKey ? "API key" : "API key (optional)"}
-                    <input
-                      type="password"
-                      autoComplete="off"
-                      value={apiKeyInput}
-                      onChange={(event) => setApiKeyInput(event.target.value)}
-                      placeholder={
-                        settings.has_api_key
-                          ? `Stored key ending in ....${settings.key_last4 ?? ""} (leave blank to keep)`
-                          : providerMeta.needsKey
-                            ? "Paste provider API key"
-                            : "Not required for local Ollama/vLLM"
-                      }
-                    />
+                    <div className="password-field">
+                      <input
+                        type={showApiKey ? "text" : "password"}
+                        autoComplete="off"
+                        value={apiKeyInput}
+                        onChange={(event) => setApiKeyInput(event.target.value)}
+                        placeholder={
+                          settings.has_api_key
+                            ? `Stored key ending in ....${settings.key_last4 ?? ""} (leave blank to keep)`
+                            : providerMeta.needsKey
+                              ? "Paste provider API key"
+                              : "Not required for local Ollama/vLLM"
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="password-toggle-btn"
+                        aria-label={showApiKey ? "Hide API key" : "Show API key"}
+                        aria-pressed={showApiKey}
+                        onClick={() => setShowApiKey((prev) => !prev)}
+                      >
+                        <Icon name={showApiKey ? "eyeOff" : "eye"} className="icon-sm" />
+                      </button>
+                    </div>
                   </label>
 
                   <label>
@@ -422,7 +436,10 @@ export function AiDashboardPage() {
                 </label>
 
                 {settingsNotice && (
-                  <div className={settingsNotice.tone === "success" ? "callout success" : "alert error"}>
+                  <div
+                    role={settingsNotice.tone === "error" ? "alert" : "status"}
+                    className={settingsNotice.tone === "success" ? "callout success" : "alert error"}
+                  >
                     {settingsNotice.text}
                   </div>
                 )}
@@ -487,7 +504,7 @@ export function AiDashboardPage() {
               </EmptyState>
             ) : (
               <div className="table-wrap">
-                <table className="table">
+                <table>
                   <thead>
                     <tr>
                       <th>Provider</th>
@@ -521,7 +538,7 @@ export function AiDashboardPage() {
             <section className="card">
               <h2>Recent investigations</h2>
               <div className="table-wrap">
-                <table className="table">
+                <table>
                   <thead>
                     <tr>
                       <th>Ticket</th>

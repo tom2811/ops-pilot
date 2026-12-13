@@ -2,13 +2,15 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 import { errorMessage } from "../api.js";
 import { useAuth } from "../auth.js";
-import { BrandMark } from "../ui.js";
+import { ErrorAlert } from "../components.js";
+import { BrandMark, Icon } from "../ui.js";
 
 export function LoginPage() {
   const { user, loading, login } = useAuth();
   const navigate = useNavigate();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -71,17 +73,28 @@ export function LoginPage() {
             </label>
             <label>
               Password
-              <input
-                type="password"
-                autoComplete="current-password"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                required
-              />
+              <div className="password-field">
+                <input
+                  type={showPassword ? "text" : "password"}
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  required
+                />
+                <button
+                  type="button"
+                  className="password-toggle-btn"
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  aria-pressed={showPassword}
+                  onClick={() => setShowPassword((prev) => !prev)}
+                >
+                  <Icon name={showPassword ? "eyeOff" : "eye"} className="icon-sm" />
+                </button>
+              </div>
             </label>
-            {error && <div className="alert error">{error}</div>}
+            <ErrorAlert message={error} />
             <button className="button" disabled={busy} type="submit">
-              {busy ? "Signing in…" : "Sign in"}
+              {busy ? "Signing in..." : "Sign in"}
             </button>
             <Link className="small" to="/forgot-password">Forgot your password?</Link>
           </form>

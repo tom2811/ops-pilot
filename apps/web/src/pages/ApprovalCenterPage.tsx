@@ -2,10 +2,20 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, errorMessage, formatDate, humanize, post } from "../api.js";
 import { EmptyState, ErrorAlert, PageHeader, PageSkeleton } from "../components.js";
+import { useToast } from "../ui.js";
 import type { AiApproval } from "../types.js";
+
+function renderActionSummary(payload: Record<string, unknown>): string[] {
+  const lines: string[] = [];
+  if (typeof payload.priorityKey === "string") lines.push(`Target priority: ${payload.priorityKey}`);
+  if (typeof payload.teamKey === "string") lines.push(`Target team: ${payload.teamKey}`);
+  if (typeof payload.body === "string") lines.push(payload.body);
+  return lines;
+}
 
 export function ApprovalCenterPage() {
   const { tenantSlug = "" } = useParams();
+  const toast = useToast();
   const [items, setItems] = useState<AiApproval[]>([]);
   const [filter, setFilter] = useState<"pending" | "all">("pending");
   const [loading, setLoading] = useState(true);
@@ -39,6 +49,7 @@ export function ApprovalCenterPage() {
         decision,
         note: notes[id]?.trim() || undefined,
       });
+      toast.success(decision === "approve" ? "Action approved and executed." : "Action rejected.");
       await load(filter);
     } catch (caught) {
       setError(errorMessage(caught));
@@ -53,10 +64,11 @@ export function ApprovalCenterPage() {
         eyebrow="Workspace"
         title="Approval Center"
         actions={
-          <div className="ai-panel-actions">
+          <div className="ai-panel-actions" role="group" aria-label="Approval filter">
             <button
               type="button"
               className={`button small ${filter === "pending" ? "" : "secondary"}`}
+              aria-pressed={filter === "pending"}
               onClick={() => setFilter("pending")}
             >
               Pending
@@ -64,6 +76,7 @@ export function ApprovalCenterPage() {
             <button
               type="button"
               className={`button small ${filter === "all" ? "" : "secondary"}`}
+              aria-pressed={filter === "all"}
               onClick={() => setFilter("all")}
             >
               All history
@@ -101,7 +114,7 @@ export function ApprovalCenterPage() {
                       item.risk_level === "high"
                         ? "priority-red"
                         : item.risk_level === "medium"
-                          ? "priority-amber"
+                          ? "priority-orange"
                           : "subtle"
                     }`}
                   >
@@ -137,10 +150,20 @@ export function ApprovalCenterPage() {
               <p className="small">{item.rationale}</p>
 
               <div className="ai-summary-block">
-                <p className="ai-subhead">Proposed payload</p>
-                <pre className="mono small" style={{ margin: 0, whiteSpace: "pre-wrap" }}>
-                  {JSON.stringify(item.payload, null, 2)}
-                </pre>
+                <p className="ai-subhead">Proposed change</p>
+                {renderActionSummary(item.payload).map((line) => (
+                  <p key={line} className="small">
+                    {line}
+                  </p>
+                ))}
+                <details style={{ marginTop: 4 }}>
+                  <summary className="small muted" style={{ cursor: "pointer" }}>
+                    Inspect raw payload JSON
+                  </summary>
+                  <pre className="mono small" style={{ margin: "6px 0 0", whiteSpace: "pre-wrap" }}>
+                    {JSON.stringify(item.payload, null, 2)}
+                  </pre>
+                </details>
               </div>
 
               {item.supporting_evidence.length > 0 && (
@@ -158,6 +181,7 @@ export function ApprovalCenterPage() {
                 <div className="ai-panel-actions" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
                   <input
                     type="text"
+                    aria-label={`Reviewer note for ${item.title}`}
                     placeholder="Optional reviewer note..."
                     value={notes[item.id] ?? ""}
                     onChange={(event) =>
