@@ -414,12 +414,35 @@ export type FeedbackInfo = {
   comment: string | null;
 };
 
+export type AiProviderType = "gemini" | "groq" | "openai" | "openrouter" | "ollama" | "vllm";
+
 export type AiStatus = {
   enabled: boolean;
+  source: "override" | "tenant_byok" | "server_default" | "disabled";
   provider: string;
   model: string;
+  default_mode: "triage" | "full";
+  auto_triage_on_create: boolean;
   max_runs_per_hour: number;
   daily_token_cap: number;
+};
+
+export type AiTenantSettings = {
+  ai_enabled: boolean;
+  provider: AiProviderType;
+  model: string;
+  base_url: string | null;
+  embedding_model: string | null;
+  has_api_key: boolean;
+  key_last4: string | null;
+  default_mode: "triage" | "full";
+  auto_triage_on_create: boolean;
+  max_runs_per_hour: number;
+  daily_token_cap: number;
+  server_default_available: boolean;
+  server_default_provider: string;
+  server_default_model: string;
+  updated_at: string | null;
 };
 
 export type AiTriageOutput = {
@@ -599,6 +622,9 @@ export type AiRun = {
     revisionsUsed?: number;
   };
   error: string | null;
+  human_feedback: "helpful" | "inaccurate" | null;
+  human_feedback_note: string | null;
+  human_feedback_at: string | null;
   started_at: string | null;
   completed_at: string | null;
   created_at: string;
@@ -686,6 +712,9 @@ export type AiDashboardMetrics = {
     indexed_documents: number;
     knowledge_chunks: number;
     embedded_chunks: number;
+    helpful_runs: number;
+    inaccurate_runs: number;
+    human_accuracy_percent: number | null;
     memories: { working: number; episodic: number; semantic: number };
   };
   evaluations: {

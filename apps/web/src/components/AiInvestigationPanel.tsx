@@ -50,10 +50,10 @@ export function AiInvestigationPanel({
   const [loading, setLoading] = useState(true);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [showTimeline, setShowTimeline] = useState(true);
-  const [showA2A, setShowA2A] = useState(false);
+  const [showDetails, setShowDetails] = useState(false);
   const [decidingId, setDecidingId] = useState<string | null>(null);
-  const [runMode, setRunMode] = useState<"full" | "triage">("full");
+  const [submittingFeedback, setSubmittingFeedback] = useState(false);
+  const [runMode, setRunMode] = useState<"full" | "triage">("triage");
 
   useEffect(() => {
     let cancelled = false;
@@ -66,6 +66,7 @@ export function AiInvestigationPanel({
       .then(([statusData, runsData]) => {
         if (cancelled) return;
         setAiStatus(statusData);
+        setRunMode(statusData.default_mode ?? "triage");
         setRuns(runsData.items);
         const latest = runsData.items[0]?.id ?? null;
         setSelectedRunId(latest);
@@ -161,6 +162,25 @@ export function AiInvestigationPanel({
     }
   }
 
+  async function handleFeedback(feedback: "helpful" | "inaccurate"): Promise<void> {
+    if (!activeRun) return;
+    setSubmittingFeedback(true);
+    setError(null);
+    try {
+      await post<{ run: AiRun; memoryPromoted: boolean }>(
+        `/t/${tenantSlug}/ai/runs/${activeRun.id}/feedback`,
+        { feedback },
+      );
+      const refreshed = await api<AiRunDetail>(`/t/${tenantSlug}/ai/runs/${activeRun.id}`);
+      setDetail(refreshed);
+      setRuns((prev) => prev.map((item) => (item.id === refreshed.run.id ? refreshed.run : item)));
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setSubmittingFeedback(false);
+    }
+  }
+
   const activeRun = detail?.run ?? runs[0] ?? null;
   const isRunning = activeRun?.status === "queued" || activeRun?.status === "running";
   const triage = activeRun?.triage_output ?? null;
@@ -190,8 +210,8 @@ export function AiInvestigationPanel({
           {aiStatus && (
             <span className="muted small">
               {aiStatus.enabled
-                ? `${aiStatus.provider} / ${aiStatus.model}`
-                : "Not configured on API server"}
+                ? `${aiStatus.provider} / ${aiStatus.model}${aiStatus.source === "tenant_byok" ? " (BYOK)" : ""}`
+                : "Not configured for this workspace"}
             </span>
           )}
         </div>
@@ -217,8 +237,8 @@ export function AiInvestigationPanel({
             disabled={starting || isRunning}
             onChange={(event) => setRunMode(event.target.value as "full" | "triage")}
           >
-            <option value="full">Deep (Multi-Agent)</option>
             <option value="triage">Fast (Triage + RAG)</option>
+            <option value="full">Deep (Multi-Agent)</option>
           </select>
           <button
             type="button"
@@ -226,7 +246,7 @@ export function AiInvestigationPanel({
             disabled={starting || isRunning || !aiStatus?.enabled}
             onClick={() => void triggerRun()}
           >
-            {starting || isRunning ? "Investigating..." : "Run AI investigation"}
+            {starting || isRunning ? "Investigating..." : "Run AI analysis"}
           </button>
         </div>
       </div>
@@ -237,14 +257,13 @@ export function AiInvestigationPanel({
         <p className="muted small">Loading AI runs...</p>
       ) : !aiStatus?.enabled && !activeRun ? (
         <p className="muted small">
-          Set <span className="mono">AI_ENABLED=true</span> and an OpenAI-compatible provider
-          (Gemini, Groq, Ollama, or vLLM) on the API service to enable multi-agent incident
-          investigation.
+          AI assistance is not configured for this workspace yet. A tenant administrator can connect
+          a BYOK provider (Gemini, Groq, OpenAI, OpenRouter, Ollama, or vLLM) under AI Operations.
         </p>
       ) : !activeRun ? (
-        <EmptyState title="No AI investigation yet">
-          Run a multi-agent investigation to classify severity, search tenant runbooks, delegate
-          parallel specialist checks, and synthesize a critic-verified root cause.
+        <EmptyState title="No AI analysis yet">
+          Run Fast (Triage + RAG) for a quick classification and runbook lookup, or Deep
+          (Multi-Agent) for a full specialist investigation and proposed actions.
         </EmptyState>
       ) : (
         <div className="stack">
@@ -252,14 +271,23 @@ export function AiInvestigationPanel({
             <span className={`badge ${runStatusTone(activeRun.status)}`}>
               {humanize(activeRun.status)}
             </span>
+            {activeRun.trigger_source === "outbox" && (
+              <span className="badge subtle">Auto-triage</span>
+            )}
             {latestEvaluation && (
               <span className={`badge ${verdictTone(latestEvaluation.verdict)}`}>
                 Critic: {humanize(latestEvaluation.verdict)} (
                 {Math.round(Number(latestEvaluation.evidence_sufficiency) * 100)}% evidence)
               </span>
             )}
+            {activeRun.human_feedback === "helpful" && (
+              <span className="badge sla-met">Verified helpful</span>
+            )}
+            {activeRun.human_feedback === "inaccurate" && (
+              <span className="badge sla-breached">Marked inaccurate</span>
+            )}
             {activeRun.current_node && isRunning && (
-              <span className="muted small mono">node: {activeRun.current_node}</span>
+              <span className="muted small mono">step: {activeRun.current_node}</span>
             )}
             {totalTokens > 0 && (
               <span className="muted small mono">{totalTokens.toLocaleString()} tokens</span>
@@ -546,7 +574,7 @@ export function AiInvestigationPanel({
 
               {(recalledMemories.length > 0 || runMemories.length > 0) && (
                 <div>
-                  <p className="ai-subhead">Operational memory (MRP)</p>
+                  <p className="ai-subhead">Related past tickets & context</p>
                   <div className="kb-citation-list">
                     {recalledMemories.map((mem) => (
                       <div key={`recalled-${mem.id}`} className="kb-citation-card">
@@ -566,7 +594,7 @@ export function AiInvestigationPanel({
                       <div key={`written-${mem.id}`} className="kb-citation-card">
                         <div className="ai-step-main">
                           <span className="badge sla-met mono">
-                            Saved {humanize(mem.memory_layer)}
+                            Verified {humanize(mem.memory_layer)}
                           </span>
                           <strong>{mem.title}</strong>
                           <span className="muted small mono">
@@ -582,84 +610,108 @@ export function AiInvestigationPanel({
             </div>
           )}
 
-          {a2aMessages.length > 0 && (
+          {(activeRun.status === "completed" || activeRun.status === "awaiting_approval") && (
             <div className="ai-timeline-section">
-              <button
-                type="button"
-                className="button ghost small"
-                onClick={() => setShowA2A((prev) => !prev)}
-              >
-                {showA2A ? "Hide A2A message trace" : "Show A2A message trace"} (
-                {a2aMessages.length} signed messages)
-              </button>
-
-              {showA2A && (
-                <div className="ai-step-list">
-                  {a2aMessages.map((msg) => (
-                    <div key={msg.id} className="ai-step-row">
-                      <div className="ai-step-main">
-                        <span className="badge subtle mono">{msg.message_type}</span>
-                        <span className="mono small">
-                          {msg.sender_agent} -&gt; {msg.recipient_agent}
-                        </span>
-                        {msg.result_status && (
-                          <span
-                            className={`badge ${msg.result_status === "failed" || msg.result_status === "timed_out" ? "sla-breached" : "sla-met"}`}
-                          >
-                            {msg.result_status}
-                          </span>
-                        )}
-                      </div>
-                      <div className="ai-step-meta muted small mono">
-                        <span>HMAC: {msg.auth_signature.slice(0, 12)}...</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+              <div className="ai-step-main">
+                <span className="muted small">Was this analysis accurate?</span>
+                <button
+                  type="button"
+                  className={`button small ${activeRun.human_feedback === "helpful" ? "" : "secondary"}`}
+                  disabled={submittingFeedback}
+                  onClick={() => void handleFeedback("helpful")}
+                >
+                  {activeRun.human_feedback === "helpful"
+                    ? "Helpful (saved)"
+                    : "Helpful (verify & save)"}
+                </button>
+                <button
+                  type="button"
+                  className={`button small ${activeRun.human_feedback === "inaccurate" ? "danger" : "secondary"}`}
+                  disabled={submittingFeedback}
+                  onClick={() => void handleFeedback("inaccurate")}
+                >
+                  {activeRun.human_feedback === "inaccurate" ? "Marked inaccurate" : "Inaccurate"}
+                </button>
+              </div>
             </div>
           )}
 
-          {detail && (detail.steps.length > 0 || detail.tool_executions.length > 0) && (
-            <div className="ai-timeline-section">
-              <button
-                type="button"
-                className="button ghost small"
-                onClick={() => setShowTimeline((prev) => !prev)}
-              >
-                {showTimeline ? "Hide execution timeline" : "Show execution timeline"} (
-                {detail.steps.length} steps)
-              </button>
+          {detail &&
+            (detail.steps.length > 0 ||
+              detail.tool_executions.length > 0 ||
+              a2aMessages.length > 0) && (
+              <div className="ai-timeline-section">
+                <button
+                  type="button"
+                  className="button ghost small"
+                  onClick={() => setShowDetails((prev) => !prev)}
+                >
+                  {showDetails ? "Hide execution details" : "Show execution details"} (
+                  {detail.steps.length} steps
+                  {a2aMessages.length > 0 ? `, ${a2aMessages.length} messages` : ""})
+                </button>
 
-              {showTimeline && (
-                <div className="ai-step-list">
-                  {detail.steps.map((step) => (
-                    <div key={step.id} className="ai-step-row">
-                      <div className="ai-step-main">
-                        <span className="mono small">#{step.step_index + 1}</span>
-                        <strong>{step.node_name}</strong>
-                        <span className="badge subtle mono">{step.agent_key}</span>
-                        <span
-                          className={`badge ${step.status === "completed" ? "sla-met" : "sla-breached"}`}
-                        >
-                          {step.status}
-                        </span>
+                {showDetails && (
+                  <div className="stack">
+                    {detail.steps.length > 0 && (
+                      <div className="ai-step-list">
+                        {detail.steps.map((step) => (
+                          <div key={step.id} className="ai-step-row">
+                            <div className="ai-step-main">
+                              <span className="mono small">#{step.step_index + 1}</span>
+                              <strong>{step.node_name}</strong>
+                              <span className="badge subtle mono">{step.agent_key}</span>
+                              <span
+                                className={`badge ${step.status === "completed" ? "sla-met" : "sla-breached"}`}
+                              >
+                                {step.status}
+                              </span>
+                            </div>
+                            <div className="ai-step-meta muted small mono">
+                              <span>{step.duration_ms} ms</span>
+                              {step.input_tokens + step.output_tokens > 0 && (
+                                <span>
+                                  {step.input_tokens} in / {step.output_tokens} out
+                                </span>
+                              )}
+                            </div>
+                            {step.error && <p className="danger small">{step.error}</p>}
+                          </div>
+                        ))}
                       </div>
-                      <div className="ai-step-meta muted small mono">
-                        <span>{step.duration_ms} ms</span>
-                        {step.input_tokens + step.output_tokens > 0 && (
-                          <span>
-                            {step.input_tokens} in / {step.output_tokens} out
-                          </span>
-                        )}
+                    )}
+
+                    {a2aMessages.length > 0 && (
+                      <div className="ai-step-list">
+                        <p className="ai-subhead" style={{ marginBottom: 0 }}>
+                          Signed agent messages ({a2aMessages.length})
+                        </p>
+                        {a2aMessages.map((msg) => (
+                          <div key={msg.id} className="ai-step-row">
+                            <div className="ai-step-main">
+                              <span className="badge subtle mono">{msg.message_type}</span>
+                              <span className="mono small">
+                                {msg.sender_agent} -&gt; {msg.recipient_agent}
+                              </span>
+                              {msg.result_status && (
+                                <span
+                                  className={`badge ${msg.result_status === "failed" || msg.result_status === "timed_out" ? "sla-breached" : "sla-met"}`}
+                                >
+                                  {msg.result_status}
+                                </span>
+                              )}
+                            </div>
+                            <div className="ai-step-meta muted small mono">
+                              <span>HMAC: {msg.auth_signature.slice(0, 12)}...</span>
+                            </div>
+                          </div>
+                        ))}
                       </div>
-                      {step.error && <p className="danger small">{step.error}</p>}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
         </div>
       )}
     </section>
