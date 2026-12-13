@@ -34,6 +34,7 @@ jobs:
       WEB_ORIGIN: http://localhost:5173
       SESSION_COOKIE_SECURE: "false"
       INBOUND_WEBHOOK_SECRET: dev-inbound-webhook-secret
+      AI_CREDENTIALS_KEY: ci-test-ai-credentials-key
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -69,6 +70,10 @@ jobs:
             'http://localhost:3000/api/t/acme/users' >/dev/null
           curl -fsS -b /tmp/opspilot-cookies \
             'http://localhost:3000/api/t/acme/audit-log?pageSize=5' >/dev/null
+          curl -fsS -b /tmp/opspilot-cookies \
+            'http://localhost:3000/api/t/acme/ai/status' >/dev/null
+          curl -fsS -b /tmp/opspilot-cookies \
+            'http://localhost:3000/api/t/acme/ai/settings' >/dev/null
 
   images:
     runs-on: ubuntu-latest

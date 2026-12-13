@@ -16,7 +16,7 @@ OpsPilot is designed as a production-grade service desk architecture demonstrati
 - **Lossless Ticket Merging**: Multi-participant tracking, zero-loss attachment migration with database bytea blob persistence, and non-intrusive internal audit notes that preserve first-response SLA metrics.
 - **Production Observability**: Native Prometheus metrics endpoint (`/api/metrics`), worker liveness heartbeats, correlation ID propagation across all logs, and health check probes.
 - **Responsive Desktop-to-Phone Interface**: Off-canvas navigation, fluid tables, phone card layouts, and `100dvh` shells keep every workspace usable from 320 px through desktop widths without page-level horizontal scrolling.
-- **Autonomous Multi-Agent AI Operations (`@opspilot/ai`)**: Stateful LangGraph workflow coordinating 9 specialized agents (Triage, Knowledge Retrieval, Planner, parallel DB/Infra/App Specialists, Diagnosis, Critic/Evaluator, and Resolution), hybrid `pgvector` + BM25 RAG with citations, Working/Episodic/Semantic memory layers, HMAC-signed A2A messaging, human-in-the-loop Approval Center, and model routing across Gemini, Ollama, and vLLM.
+- **Autonomous Multi-Agent AI Operations (`@opspilot/ai`)**: Stateful LangGraph workflow supporting Fast (Triage + RAG) and Deep (Multi-Agent) modes, encrypted per-tenant BYOK provider configuration (Gemini, Groq, OpenAI, OpenRouter, Ollama, vLLM), opt-in auto-triage on ticket creation, hybrid `pgvector` + BM25 RAG with citations, human-verified episodic memory & feedback accuracy metrics, HMAC-signed A2A messaging, and a human-in-the-loop Approval Center.
 
 ---
 
@@ -239,7 +239,7 @@ ops-pilot/
 ├── packages/
 │   ├── ai/              # LangGraph multi-agent orchestration, RAG, MRP memory, A2A protocol, eval harness
 │   ├── core/            # Domain math (SLA, business hours, routing matcher, scrypt)
-│   └── db/              # SQL migrations (001-034), app role definition, and seed fixtures
+│   └── db/              # SQL migrations (001-035), app role definition, and seed fixtures
 ├── evaluations/         # 36-incident IT operations benchmark dataset and runner
 ├── docs/                # AI platform architecture guide and ADRs
 ├── deploy/
@@ -314,15 +314,18 @@ Everything else is derived or added during triage: the ticket number, status, pr
 
 | Method | Path | Description | Access |
 |---|---|---|---|
-| `POST` | `/api/t/:tenantSlug/tickets/:id/ai/investigations` | Starts idempotent multi-agent LangGraph investigation | Agent / Admin |
+| `POST` | `/api/t/:tenantSlug/tickets/:id/ai/investigations` | Starts idempotent Fast (Triage + RAG) or Deep (Multi-Agent) LangGraph run | Agent / Admin |
 | `GET` | `/api/t/:tenantSlug/ai/runs/:runId` | Returns steps, plans, specialist outputs, diagnosis, critic evals, A2A trace, and approvals | Agent / Admin |
+| `POST` | `/api/t/:tenantSlug/ai/runs/:runId/feedback` | Records `helpful` / `inaccurate` human feedback and promotes or removes verified episodic context | Agent / Admin |
+| `GET` / `PUT` | `/api/t/:tenantSlug/ai/settings` | Reads or updates AES-256-GCM encrypted workspace BYOK provider, default depth, and auto-triage settings | Tenant Admin |
+| `POST` | `/api/t/:tenantSlug/ai/settings/test` | Validates workspace BYOK provider credentials and latency with SSRF protection | Tenant Admin |
 | `GET` / `POST` | `/api/t/:tenantSlug/ai/documents` | Lists or ingests versioned Markdown runbooks into pgvector | Agent / Admin (write: Admin) |
+| `POST` | `/api/t/:tenantSlug/ai/documents/reindex` | Backfills missing `pgvector` embeddings across tenant knowledge chunks | Tenant Admin |
 | `POST` | `/api/t/:tenantSlug/ai/search` | Hybrid semantic (`pgvector`) + BM25 full-text search with citations | Agent / Admin |
 | `GET` / `POST` | `/api/t/:tenantSlug/ai/memories` | Lists or curates tenant-isolated semantic/episodic operational memories | Agent / Admin |
 | `GET` | `/api/t/:tenantSlug/ai/approvals` | Lists pending and historical human-approval resolution actions | Agent / Admin |
 | `POST` | `/api/t/:tenantSlug/ai/approvals/:id/decision` | Approves (executes allowlisted tool) or rejects a proposed AI action | Agent / Admin |
-| `GET` | `/api/t/:tenantSlug/ai/dashboard` | AI telemetry: runs, latency, token usage, cost, agent success, and critic verdicts | Agent / Admin |
-| `GET` / `PATCH` | `/api/t/:tenantSlug/ai/agents` | Lists or updates tenant-scoped agent definitions and limits | Agent / Admin (write: Admin) |
+| `GET` | `/api/t/:tenantSlug/ai/dashboard` | AI telemetry: runs, human accuracy, latency, token usage, cost, and critic verdicts | Agent / Admin |
 
 See [docs/architecture/ai-platform.md](docs/architecture/ai-platform.md) and [docs/decisions/001-embedded-langgraph-ts.md](docs/decisions/001-embedded-langgraph-ts.md) for detailed AI architecture and trade-offs.
 
@@ -379,7 +382,7 @@ docker compose up --build
 - **n8n Automation Engine**: `http://localhost:5678`
 - **PostgreSQL Database**: `localhost:5433`
 
-The one-shot `bootstrap` container verifies role privileges and applies migrations `001` through `034`. Demo workspaces and test accounts are optional and live in the `demo` profile, and local Ollama inference lives in the `ai` profile:
+The one-shot `bootstrap` container verifies role privileges and applies migrations `001` through `035`. Demo workspaces and test accounts are optional and live in the `demo` profile, and local Ollama inference lives in the `ai` profile:
 
 ```bash
 docker compose --profile demo run --rm -e INCLUDE_TEST_ACCOUNTS=true seed

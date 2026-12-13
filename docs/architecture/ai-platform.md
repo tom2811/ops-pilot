@@ -27,13 +27,14 @@ flowchart TD
 
 ## 2. Database Schema & Tenant Isolation
 
-Migrations `030` through `034` add 13 tables in the `ai` schema:
+Migrations `030` through `035` add 14 tables in the `ai` schema:
 
 - **Foundation (`030_ai_foundation.sql`)**: `ai_agent_definitions`, `ai_runs`, `ai_run_steps`, `ai_tool_executions`, `ai_model_usage`
 - **RAG (`031_ai_rag.sql`)**: `ai_documents`, `ai_document_chunks` (`vector(768)` HNSW cosine index, `tsvector` GIN index, `pg_trgm` GIN index)
 - **Orchestration (`032_ai_multi_agent.sql`)**: `ai_plans`, `ai_plan_tasks`, `ai_evaluations`
 - **Memory & A2A (`033_ai_memory_and_a2a.sql`)**: `ai_memories` (`working`, `episodic`, `semantic` with `vector(768)` + FTS + TTL), `ai_tasks`, `ai_messages`
 - **Approvals (`034_ai_approvals.sql`)**: `ai_approvals` (DB-level allowlist `CHECK` constraint on `action_type`)
+- **Tenant BYOK & Feedback (`035_ai_tenant_byok_and_feedback.sql`)**: `ai_tenant_settings` (AES-256-GCM encrypted provider keys, default Fast/Deep depth, opt-in auto-triage, hourly/daily caps) and `human_feedback*` columns on `ai_runs`
 
 Every table enforces:
 - Composite primary and foreign keys prefixed with `tenant_id`.
@@ -43,8 +44,8 @@ Every table enforces:
 ## 3. Hybrid RAG & Memory Layers (MRP)
 
 - **Hybrid Retrieval**: Combines `pgvector` cosine similarity with PostgreSQL `ts_rank_cd` full-text search using Reciprocal Rank Fusion (RRF) and lexical title/content reranking, emitting `[KB-N]` source citations.
-- **Working Memory**: Structured per-run state snapshot (plan version, active hypotheses, pending/completed tasks, evidence counts) stored with a 7-day TTL.
-- **Episodic Memory**: Automatically written after completed investigations, recording verified root causes, recommended actions, and failed specialist approaches.
+- **Working Memory**: Ephemeral per-run state snapshot carried inside `ai_runs.final_output` (plan version, active hypotheses, pending/completed tasks, evidence counts).
+- **Episodic Memory**: Promoted into `ai.ai_memories` only after human verification (clicking **Helpful** on an AI run or resolving a ticket with a `resolution_summary`), preventing unverified LLM hallucinations from polluting future recall. Marking a run **Inaccurate** removes any promoted episodic entry for that run.
 - **Semantic Memory**: Curated tenant-isolated operational topology and configuration facts managed via `/api/t/:tenantSlug/ai/memories`.
 
 ## 4. Agent-to-Agent (A2A) Protocol & Security
@@ -56,9 +57,9 @@ Every table enforces:
 
 ## 5. Model Provider Abstraction & Routing
 
-`LLMProvider` and `ModelRouter` speak OpenAI-compatible HTTP APIs, decoupling agent logic from inference infrastructure:
+`LLMProvider` and `ModelRouter` speak OpenAI-compatible HTTP APIs, decoupling agent logic from inference infrastructure. Runtime provider resolution follows **Tenant BYOK (`ai.ai_tenant_settings`, encrypted with AES-256-GCM via `AI_CREDENTIALS_KEY` and SSRF-guarded outbound URLs) -> Server default -> Disabled**:
 
-- **Production (Render Free / Hosted)**: Gemini (`LLM_PROVIDER=gemini`), Groq, OpenRouter, or OpenAI.
+- **Production (Render Free / Hosted / BYOK)**: Gemini, Groq, OpenAI, or OpenRouter.
 - **Local Development**: Ollama (`docker compose --profile ai up` with `LLM_PROVIDER=ollama`).
-- **High-Throughput Self-Hosted**: vLLM (`LLM_PROVIDER=vllm` or `AI_REASONING_PROVIDER=vllm` to route Diagnosis, Critic, and Resolution to a dedicated reasoning model while Triage and Specialists use a fast model).
-- **Cost & Compute Guardrails**: Zero background DB polling when idle (UI polls only while a run is `queued` or `running`), per-user hourly run caps (`AI_MAX_RUNS_PER_HOUR`), and per-tenant daily token caps (`AI_DAILY_TOKEN_CAP`).
+- **High-Throughput Self-Hosted**: vLLM (`LLM_PROVIDER=vllm` or `AI_REASONING_PROVIDER=vllm` to route Diagnosis, Critic, and Resolution to a dedicated reasoning model when using server defaults).
+- **Cost & Compute Guardrails**: Zero background DB polling when idle (UI polls only while a run is `queued` or `running`), opt-in Fast Triage on ticket creation (`auto_triage_on_create`), per-user hourly run caps (`AI_MAX_RUNS_PER_HOUR`), and per-tenant daily token caps (`AI_DAILY_TOKEN_CAP`).
