@@ -9,7 +9,7 @@ import type { AiDashboardMetrics, AiProviderType, AiTenantSettings } from "../ty
 const PROVIDER_DEFAULTS: Record<AiProviderType, { label: string; model: string; needsKey: boolean; baseUrlHint: string }> = {
   gemini: {
     label: "Google Gemini",
-    model: "gemini-2.5-flash",
+    model: "gemini-3.5-flash-lite",
     needsKey: true,
     baseUrlHint: "Optional custom OpenAI-compatible endpoint",
   },
@@ -62,7 +62,7 @@ export function AiDashboardPage() {
   // BYOK form state
   const [aiEnabled, setAiEnabled] = useState(false);
   const [provider, setProvider] = useState<AiProviderType>("gemini");
-  const [model, setModel] = useState("gemini-2.5-flash");
+  const [model, setModel] = useState("gemini-3.5-flash-lite");
   const [baseUrl, setBaseUrl] = useState("");
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [showApiKey, setShowApiKey] = useState(false);
@@ -319,7 +319,6 @@ export function AiDashboardPage() {
                     type="checkbox"
                     checked={aiEnabled}
                     onChange={(event) => setAiEnabled(event.target.checked)}
-                    style={{ width: "auto" }}
                   />
                   <span>Enable custom workspace AI provider (BYOK)</span>
                 </label>
@@ -428,7 +427,6 @@ export function AiDashboardPage() {
                     type="checkbox"
                     checked={autoTriageOnCreate}
                     onChange={(event) => setAutoTriageOnCreate(event.target.checked)}
-                    style={{ width: "auto" }}
                   />
                   <span>
                     Auto-triage new tickets on creation (runs Fast Triage + RAG in the background)

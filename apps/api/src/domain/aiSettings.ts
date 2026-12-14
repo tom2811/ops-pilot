@@ -204,7 +204,7 @@ export async function getTenantAiSettingsView(
   return {
     ai_enabled: row?.ai_enabled ?? false,
     provider: row?.provider ?? "gemini",
-    model: row?.model ?? "gemini-2.5-flash",
+    model: row?.model ?? "gemini-3.5-flash-lite",
     base_url: row?.base_url ?? null,
     embedding_model: row?.embedding_model ?? null,
     has_api_key: Boolean(row?.encrypted_api_key),

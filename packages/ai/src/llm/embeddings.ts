@@ -33,7 +33,7 @@ const DEFAULT_BASE_URLS: Record<LLMProviderType, string> = {
 export function defaultEmbeddingModel(provider: LLMProviderType): string {
   switch (provider) {
     case "gemini":
-      return "text-embedding-004";
+      return "gemini-embedding-001";
     case "ollama":
       return "nomic-embed-text";
     case "openai":
@@ -103,29 +103,61 @@ export class OpenAICompatibleEmbeddingProvider implements EmbeddingProvider {
       body.dimensions = this.dimensions;
     }
 
-    let response: Response;
-    try {
-      response = await this.fetchImpl(`${this.baseUrl}/embeddings`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-    } catch (error) {
-      const err = error as { name?: string; message?: string };
-      if (err.name === "TimeoutError" || err.name === "AbortError") {
+    const started = Date.now();
+    const deadline = started + timeoutMs;
+    const maxRetries = 2;
+    let response: Response | null = null;
+    let lastErrorText = "";
+
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
         throw new LLMTimeoutError(`${this.providerName} embeddings timed out after ${timeoutMs}ms`);
       }
-      throw new LLMProviderError(
-        `${this.providerName} embeddings request failed: ${err.message ?? String(error)}`,
-      );
+      try {
+        response = await this.fetchImpl(`${this.baseUrl}/embeddings`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(remainingMs),
+        });
+      } catch (error) {
+        const err = error as { name?: string; message?: string };
+        if (err.name === "TimeoutError" || err.name === "AbortError") {
+          throw new LLMTimeoutError(`${this.providerName} embeddings timed out after ${timeoutMs}ms`);
+        }
+        throw new LLMProviderError(
+          `${this.providerName} embeddings request failed: ${err.message ?? String(error)}`,
+        );
+      }
+
+      if (response.ok) break;
+      lastErrorText = await response.text().catch(() => "");
+      const isTransient =
+        response.status === 429 ||
+        response.status === 502 ||
+        response.status === 503 ||
+        response.status === 504;
+      if (!isTransient || attempt === maxRetries) {
+        throw new LLMProviderError(
+          `${this.providerName} embeddings returned HTTP ${response.status}: ${lastErrorText.slice(0, 300)}`,
+          response.status,
+        );
+      }
+      const backoffMs = Math.min(4_000, 600 * 2 ** attempt);
+      if (Date.now() + backoffMs >= deadline) {
+        throw new LLMProviderError(
+          `${this.providerName} embeddings returned HTTP ${response.status}: ${lastErrorText.slice(0, 300)}`,
+          response.status,
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, backoffMs));
     }
 
-    if (!response.ok) {
-      const text = await response.text().catch(() => "");
+    if (!response || !response.ok) {
       throw new LLMProviderError(
-        `${this.providerName} embeddings returned HTTP ${response.status}: ${text.slice(0, 300)}`,
-        response.status,
+        `${this.providerName} embeddings returned HTTP ${response?.status ?? 500}: ${lastErrorText.slice(0, 300)}`,
+        response?.status,
       );
     }
 
