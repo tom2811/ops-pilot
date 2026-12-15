@@ -16,7 +16,6 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@langchain/langgraph": "^0.2.74",
     "zod": "^3.24.1"
   },
   "devDependencies": {

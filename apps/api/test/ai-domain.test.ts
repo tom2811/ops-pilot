@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractAttachmentTextExcerpt } from "../src/domain/ai.js";
+import { extractAttachmentTextExcerpt } from "../src/domain/aiAssist.js";
 import {
   decryptApiKey,
   encryptApiKey,

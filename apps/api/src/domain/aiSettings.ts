@@ -24,7 +24,6 @@ export type AiTenantSettingsRow = {
   embedding_model: string | null;
   encrypted_api_key: string | null;
   key_last4: string | null;
-  default_mode: "triage" | "full";
   auto_triage_on_create: boolean;
   max_runs_per_hour: number;
   daily_token_cap: number;
@@ -41,7 +40,6 @@ export type AiTenantSettingsView = {
   embedding_model: string | null;
   has_api_key: boolean;
   key_last4: string | null;
-  default_mode: "triage" | "full";
   auto_triage_on_create: boolean;
   max_runs_per_hour: number;
   daily_token_cap: number;
@@ -55,7 +53,6 @@ function deriveKey(masterSecret?: string): Buffer {
   const secret =
     masterSecret ??
     env.AI_CREDENTIALS_KEY ??
-    env.AI_A2A_SECRET ??
     env.INBOUND_WEBHOOK_SECRET;
   return createHash("sha256").update(secret, "utf8").digest();
 }
@@ -209,7 +206,6 @@ export async function getTenantAiSettingsView(
     embedding_model: row?.embedding_model ?? null,
     has_api_key: Boolean(row?.encrypted_api_key),
     key_last4: row?.key_last4 ?? null,
-    default_mode: row?.default_mode ?? "triage",
     auto_triage_on_create: row?.auto_triage_on_create ?? false,
     max_runs_per_hour: row?.max_runs_per_hour ?? env.AI_MAX_RUNS_PER_HOUR,
     daily_token_cap: row?.daily_token_cap ?? env.AI_DAILY_TOKEN_CAP,
@@ -228,7 +224,6 @@ export type UpsertTenantAiSettingsInput = {
   embeddingModel?: string | null;
   apiKey?: string;
   clearApiKey?: boolean;
-  defaultMode: "triage" | "full";
   autoTriageOnCreate: boolean;
   maxRunsPerHour: number;
   dailyTokenCap: number;
@@ -278,8 +273,8 @@ export async function upsertTenantAiSettings(
   await client.query(
     `insert into ai.ai_tenant_settings
       (tenant_id, ai_enabled, provider, model, base_url, embedding_model, encrypted_api_key,
-       key_last4, default_mode, auto_triage_on_create, max_runs_per_hour, daily_token_cap, updated_by)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+       key_last4, auto_triage_on_create, max_runs_per_hour, daily_token_cap, updated_by)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
      on conflict (tenant_id) do update set
        ai_enabled = excluded.ai_enabled,
        provider = excluded.provider,
@@ -288,7 +283,6 @@ export async function upsertTenantAiSettings(
        embedding_model = excluded.embedding_model,
        encrypted_api_key = excluded.encrypted_api_key,
        key_last4 = excluded.key_last4,
-       default_mode = excluded.default_mode,
        auto_triage_on_create = excluded.auto_triage_on_create,
        max_runs_per_hour = excluded.max_runs_per_hour,
        daily_token_cap = excluded.daily_token_cap,
@@ -303,7 +297,6 @@ export async function upsertTenantAiSettings(
       embeddingModel,
       encryptedKey,
       keyLast4,
-      input.settings.defaultMode,
       input.settings.autoTriageOnCreate,
       input.settings.maxRunsPerHour,
       input.settings.dailyTokenCap,
@@ -323,7 +316,6 @@ export async function upsertTenantAiSettings(
           ai_enabled: existing.ai_enabled,
           provider: existing.provider,
           model: existing.model,
-          default_mode: existing.default_mode,
           auto_triage_on_create: existing.auto_triage_on_create,
         }
       : null,
@@ -331,7 +323,6 @@ export async function upsertTenantAiSettings(
       ai_enabled: input.settings.aiEnabled,
       provider: input.settings.provider,
       model: input.settings.model.trim(),
-      default_mode: input.settings.defaultMode,
       auto_triage_on_create: input.settings.autoTriageOnCreate,
       key_updated: keyRotated,
     },
@@ -348,7 +339,6 @@ export type ResolvedTenantAiRuntime = {
   embeddingProvider: EmbeddingProvider | null;
   providerName: string;
   model: string;
-  defaultMode: "triage" | "full";
   autoTriageOnCreate: boolean;
   maxRunsPerHour: number;
   dailyTokenCap: number;
@@ -360,7 +350,6 @@ export async function resolveTenantAiRuntime(
   overrides: { aiProvider?: LLMProvider; embeddingProvider?: EmbeddingProvider } = {},
 ): Promise<ResolvedTenantAiRuntime> {
   const row = await loadTenantAiSettingsRow(client, tenantId);
-  const defaultMode = row?.default_mode ?? "triage";
   const autoTriageOnCreate = row?.auto_triage_on_create ?? false;
   const maxRunsPerHour = row?.max_runs_per_hour ?? env.AI_MAX_RUNS_PER_HOUR;
   const dailyTokenCap = row?.daily_token_cap ?? env.AI_DAILY_TOKEN_CAP;
@@ -373,7 +362,6 @@ export async function resolveTenantAiRuntime(
       embeddingProvider: overrides.embeddingProvider ?? null,
       providerName: overrides.aiProvider.providerName,
       model: overrides.aiProvider.model,
-      defaultMode,
       autoTriageOnCreate,
       maxRunsPerHour,
       dailyTokenCap,
@@ -410,7 +398,6 @@ export async function resolveTenantAiRuntime(
         embeddingProvider,
         providerName: provider.providerName,
         model: provider.model,
-        defaultMode,
         autoTriageOnCreate,
         maxRunsPerHour,
         dailyTokenCap,
@@ -444,7 +431,6 @@ export async function resolveTenantAiRuntime(
       embeddingProvider,
       providerName: provider.providerName,
       model: provider.model,
-      defaultMode,
       autoTriageOnCreate,
       maxRunsPerHour,
       dailyTokenCap,
@@ -458,7 +444,6 @@ export async function resolveTenantAiRuntime(
     embeddingProvider: overrides.embeddingProvider ?? null,
     providerName: row?.provider ?? env.LLM_PROVIDER,
     model: row?.model ?? env.LLM_MODEL,
-    defaultMode,
     autoTriageOnCreate,
     maxRunsPerHour,
     dailyTokenCap,

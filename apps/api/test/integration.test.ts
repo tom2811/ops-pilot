@@ -131,173 +131,28 @@ beforeAll(async () => {
   app = await buildApp({
     aiProvider: {
       providerName: "ollama",
-      model: "test-triage-model",
-      async complete(req) {
-        const sys = req.messages[0]?.content ?? "";
-        if (sys.includes("Planning Agent")) {
-          return {
-            text: JSON.stringify({
-              objective: "Investigate DB pool saturation and checkout API timeouts.",
-              strategy: "Run database and application specialists in parallel.",
-              revisionReason: null,
-              tasks: [
-                {
-                  taskKey: "t_db",
-                  assignedAgent: "database_investigation",
-                  title: "Inspect DB connection pool signals",
-                  instructions: "Compare ticket timeout window with KB-1 pool guidance.",
-                  dependsOn: [],
-                },
-                {
-                  taskKey: "t_app",
-                  assignedAgent: "application_investigation",
-                  title: "Inspect checkout API request lifecycle",
-                  instructions: "Identify client release or upstream retry causes.",
-                  dependsOn: [],
-                },
-              ],
-            }),
-            inputTokens: 180,
-            outputTokens: 95,
-            latencyMs: 30,
-            provider: "ollama",
-            model: "test-triage-model",
-            estimatedCostUsd: 0,
-          };
-        }
-        if (sys.includes("Database Investigation Agent")) {
-          return {
-            text: JSON.stringify({
-              hypothesis: "PostgreSQL pool saturation caused by long-running checkout transactions.",
-              findings: ["Matches KB-1 idle-in-transaction lock signature"],
-              supportingCitations: ["KB-1", "ticket"],
-              confidence: 0.9,
-              recommendedChecks: ["Inspect pg_stat_activity for idle-in-transaction > 5m"],
-            }),
-            inputTokens: 160,
-            outputTokens: 80,
-            latencyMs: 25,
-            provider: "ollama",
-            model: "test-triage-model",
-            estimatedCostUsd: 0,
-          };
-        }
-        if (sys.includes("Application Investigation Agent")) {
-          return {
-            text: JSON.stringify({
-              hypothesis: "Checkout API leaks pooled DB clients during downstream timeout retries.",
-              findings: ["504 errors align with 10-15s pool acquisition timeout"],
-              supportingCitations: ["ticket"],
-              confidence: 0.84,
-              recommendedChecks: ["Verify client.release() in finally blocks"],
-            }),
-            inputTokens: 150,
-            outputTokens: 75,
-            latencyMs: 24,
-            provider: "ollama",
-            model: "test-triage-model",
-            estimatedCostUsd: 0,
-          };
-        }
-        if (sys.includes("Root-Cause Diagnosis Agent")) {
-          return {
-            text: JSON.stringify({
-              rootCause: "PostgreSQL connection pool exhaustion triggered by leaked checkout transactions.",
-              confidence: 0.9,
-              impactAssessment: "Checkout requests stall 10-15s and return HTTP 504.",
-              supportingEvidence: ["KB-1: Production API Latency Runbook", "ticket: 504 checkout timeouts"],
-              alternativeHypotheses: ["Upstream payment provider latency holding DB transactions open"],
-              recommendedActions: [
-                "Terminate idle-in-transaction sessions older than 5 minutes per KB-1",
-                "Audit checkout API transaction boundaries",
-              ],
-              reasoning: "Database and application specialist evidence converges with KB-1.",
-            }),
-            inputTokens: 210,
-            outputTokens: 120,
-            latencyMs: 35,
-            provider: "ollama",
-            model: "test-triage-model",
-            estimatedCostUsd: 0,
-          };
-        }
-        if (sys.includes("Evaluation / Critic Agent")) {
-          return {
-            text: JSON.stringify({
-              verdict: "approved",
-              confidence: 0.9,
-              evidenceSufficiency: 0.88,
-              issues: [],
-              missingChecks: [],
-              feedback: "Root cause is well-supported by specialist findings and KB-1.",
-            }),
-            inputTokens: 140,
-            outputTokens: 65,
-            latencyMs: 20,
-            provider: "ollama",
-            model: "test-triage-model",
-            estimatedCostUsd: 0,
-          };
-        }
-        if (sys.includes("Resolution Agent")) {
-          return {
-            text: JSON.stringify({
-              summary: "Post diagnostic note for on-call DBA and escalate ticket to P1.",
-              actions: [
-                {
-                  actionType: "execute_shell_command",
-                  title: "Blocked unsafe shell action",
-                  rationale: "Must be stripped by allowlist",
-                  riskLevel: "high",
-                  payload: { cmd: "rm -rf /" },
-                  supportingEvidence: [],
-                },
-                {
-                  actionType: "post_internal_note",
-                  title: "Post AI diagnostic handoff note",
-                  rationale: "Share confirmed PgBouncer saturation findings with on-call DBA.",
-                  riskLevel: "low",
-                  payload: {
-                    body: "AI Investigation Summary: Confirmed PostgreSQL pool exhaustion per KB-1.",
-                  },
-                  supportingEvidence: ["KB-1: Production API Latency Runbook"],
-                },
-                {
-                  actionType: "update_ticket_priority",
-                  title: "Escalate priority to P1",
-                  rationale: "Customer-facing 504 timeouts require P1 SLA response.",
-                  riskLevel: "medium",
-                  payload: { priorityKey: "p1" },
-                  supportingEvidence: ["ticket: 504 checkout timeouts"],
-                },
-              ],
-            }),
-            inputTokens: 155,
-            outputTokens: 110,
-            latencyMs: 26,
-            provider: "ollama",
-            model: "test-triage-model",
-            estimatedCostUsd: 0,
-          };
-        }
+      model: "test-assist-model",
+      async complete() {
         return {
           text: JSON.stringify({
-            categoryKey: "network",
+            summary: "Checkout API timeouts match PostgreSQL connection pool exhaustion per [KB-1].",
             severity: "high",
+            categoryKey: "network",
             prioritySuggestion: "high",
-            confidence: 0.88,
-            summary: "Elevated latency linked to PostgreSQL connection pool saturation.",
-            affectedComponents: ["checkout-api", "postgresql"],
-            symptoms: ["10-15s request latency", "504 timeouts", "pg pool exhausted"],
-            missingInformation: ["Affected POP region"],
-            recommendedNextAgents: ["knowledge_retrieval", "database_investigation"],
-            reasoning: "Ticket description indicates sustained production timeouts.",
+            confidence: 0.91,
+            missingInformation: ["Affected deployment region"],
+            nextSteps: [
+              "Inspect pg_stat_activity for idle-in-transaction sessions per [KB-1].",
+              "Verify PgBouncer max_client_conn pool headroom.",
+            ],
+            draftReply:
+              "Hi there, we are investigating the checkout API timeouts. Our team is checking database connection pool saturation and will share an update shortly.",
           }),
-          inputTokens: 320,
-          outputTokens: 140,
-          latencyMs: 45,
+          inputTokens: 280,
+          outputTokens: 120,
+          latencyMs: 38,
           provider: "ollama",
-          model: "test-triage-model",
+          model: "test-assist-model",
           estimatedCostUsd: 0,
         };
       },
@@ -1667,8 +1522,8 @@ describe("ticket merge", () => {
   });
 });
 
-describe("ai investigations", () => {
-  it("blocks employees, runs LangGraph triage for agents, deduplicates, and enforces tenant RLS", async () => {
+describe("ticket ai assist", () => {
+  it("blocks employees, runs 1-call KB-grounded assist for agents, deduplicates, records feedback, and enforces tenant RLS", async () => {
     const employeeCookie = await login("employee@acme.test");
     const agentCookie = await login("agent@acme.test");
     const globexAdminCookie = await login("admin@globex.test");
@@ -1678,7 +1533,7 @@ describe("ai investigations", () => {
       url: "/api/t/acme/tickets",
       payload: {
         subject: "Production API slow with 10-15s timeouts",
-        description: "Customers report repeated 504 timeouts across checkout endpoints.",
+        description: "Customers report repeated 504 timeouts and PostgreSQL connection pool latency.",
         categoryId: fixtures.acmeCategory,
         customFields: { site: "HQ" },
       },
@@ -1686,13 +1541,13 @@ describe("ai investigations", () => {
     expect(created.statusCode, created.body).toBe(200);
     const ticketId = (created.json() as { id: string }).id;
 
-    // Employees cannot access AI status or trigger investigations
+    // Employees cannot access AI status or trigger Ticket Assist
     expect((await inject(employeeCookie, { method: "GET", url: "/api/t/acme/ai/status" })).statusCode).toBe(403);
     expect(
       (
         await inject(employeeCookie, {
           method: "POST",
-          url: `/api/t/acme/tickets/${ticketId}/ai/investigations`,
+          url: `/api/t/acme/tickets/${ticketId}/ai/assist`,
           payload: {},
         })
       ).statusCode,
@@ -1703,278 +1558,92 @@ describe("ai investigations", () => {
     expect(statusRes.statusCode).toBe(200);
     expect((statusRes.json() as { enabled: boolean }).enabled).toBe(true);
 
-    // Agent triggers a deep multi-agent investigation with an explicit idempotency key
-    const idemKey = `test-run-${ticketId}`;
-    const startRes = await inject(agentCookie, {
+    // Agent triggers synchronous 1-call Ticket Assist with an explicit idempotency key
+    const idemKey = `test-assist-${ticketId}`;
+    const assistRes = await inject(agentCookie, {
       method: "POST",
-      url: `/api/t/acme/tickets/${ticketId}/ai/investigations`,
-      payload: { idempotencyKey: idemKey, mode: "full" },
+      url: `/api/t/acme/tickets/${ticketId}/ai/assist`,
+      payload: { idempotencyKey: idemKey },
     });
-    expect(startRes.statusCode, startRes.body).toBe(202);
-    const runId = (startRes.json() as { run: { id: string } }).run.id;
+    expect(assistRes.statusCode, assistRes.body).toBe(200);
+    const first = assistRes.json() as {
+      deduped: boolean;
+      assist: {
+        id: string;
+        status: string;
+        trigger_source: string;
+        result: {
+          summary: string;
+          severity: string;
+          prioritySuggestion: string;
+          draftReply: string;
+          nextSteps: string[];
+        };
+        citations: Array<{ citationKey: string; documentTitle: string }>;
+      };
+    };
+    expect(first.deduped).toBe(false);
+    expect(first.assist.status).toBe("completed");
+    expect(first.assist.trigger_source).toBe("manual");
+    expect(first.assist.result.severity).toBe("high");
+    expect(first.assist.result.draftReply).toContain("investigating");
+    expect(first.assist.citations[0]?.citationKey).toBe("KB-1");
 
-    // Duplicate idempotency key deduplicates instead of creating a second run
+    // Duplicate idempotency key returns cached assist without re-calling LLM
     const dedupeRes = await inject(agentCookie, {
       method: "POST",
-      url: `/api/t/acme/tickets/${ticketId}/ai/investigations`,
-      payload: { idempotencyKey: idemKey, mode: "full" },
+      url: `/api/t/acme/tickets/${ticketId}/ai/assist`,
+      payload: { idempotencyKey: idemKey },
     });
     expect(dedupeRes.statusCode).toBe(200);
-    expect((dedupeRes.json() as { run: { id: string }; deduped: boolean }).deduped).toBe(true);
+    expect((dedupeRes.json() as { deduped: boolean; assist: { id: string } }).deduped).toBe(true);
+    expect((dedupeRes.json() as { assist: { id: string } }).assist.id).toBe(first.assist.id);
 
-    // Poll until background multi-agent LangGraph investigation completes
-    let detailBody: {
-      run: {
-        status: string;
-        triage_output: { severity: string; confidence: number } | null;
-        final_output: {
-          retrieved_knowledge?: Array<{ citationKey: string; documentTitle: string }>;
-          retrieved_memories?: Array<{ layer: string; title: string }>;
-          working_memory?: { planVersion: number; completedTasks: string[] } | null;
-          diagnosis?: { rootCause: string; confidence: number } | null;
-        } | null;
-      };
-      steps: Array<{ node_name: string }>;
-      tool_executions: Array<{ tool_name: string }>;
-      model_usage: Array<{ input_tokens: number; output_tokens: number }>;
-      plans: Array<{ version: number; status: string }>;
-      plan_tasks: Array<{ assigned_agent: string; status: string }>;
-      evaluations: Array<{ verdict: string; iteration: number }>;
-      a2a_tasks: Array<{ id: string; sender_agent: string; recipient_agent: string; status: string }>;
-      a2a_messages: Array<{ message_type: string; auth_signature: string; sender_agent: string }>;
-      run_memories: Array<{ memory_layer: string; title: string }>;
-      approvals: Array<{
-        id: string;
-        action_type: string;
-        status: string;
-        risk_level: string;
-      }>;
-    } | null = null;
-
-    for (let attempt = 0; attempt < 30; attempt += 1) {
-      const detailRes = await inject(agentCookie, {
-        method: "GET",
-        url: `/api/t/acme/ai/runs/${runId}`,
-      });
-      expect(detailRes.statusCode).toBe(200);
-      detailBody = detailRes.json();
-      if (detailBody && detailBody.run.status !== "running" && detailBody.run.status !== "queued") {
-        break;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-
-    expect(detailBody?.run.status).toBe("awaiting_approval");
-    expect(detailBody?.run.triage_output?.severity).toBe("high");
-    expect(detailBody?.steps.map((s) => s.node_name)).toEqual([
-      "fetch_incident_context",
-      "triage_incident",
-      "retrieve_knowledge",
-      "plan_investigation",
-      "specialist_database_investigation",
-      "specialist_application_investigation",
-      "synthesize_diagnosis",
-      "evaluate_diagnosis",
-      "propose_resolution",
-      "finalize_investigation",
-    ]);
-    expect(detailBody?.tool_executions.map((t) => t.tool_name)).toEqual([
-      "fetch_ticket_context",
-      "search_knowledge_base",
-      "recall_memories",
-    ]);
-    expect(detailBody?.run.final_output?.retrieved_knowledge?.[0]?.citationKey).toBe("KB-1");
-    expect(detailBody?.run.final_output?.retrieved_memories?.length).toBeGreaterThanOrEqual(1);
-    expect(detailBody?.run.final_output?.working_memory?.planVersion).toBe(1);
-    expect(detailBody?.run.final_output?.diagnosis?.rootCause).toContain(
-      "PostgreSQL connection pool exhaustion",
-    );
-    expect(detailBody?.plans).toHaveLength(1);
-    expect(detailBody?.plans[0]?.status).toBe("completed");
-    expect(detailBody?.plan_tasks).toHaveLength(2);
-    expect(detailBody?.plan_tasks.every((t) => t.status === "completed")).toBe(true);
-    expect(detailBody?.evaluations).toHaveLength(1);
-    expect(detailBody?.evaluations[0]?.verdict).toBe("approved");
-    expect(detailBody?.a2a_tasks).toHaveLength(3);
-    expect(detailBody?.a2a_tasks.every((t) => t.status === "completed")).toBe(true);
-    expect(detailBody?.a2a_messages).toHaveLength(7);
-    expect(detailBody?.a2a_messages.every((m) => m.auth_signature.length === 64)).toBe(true);
-    // Unverified AI runs must not pollute long-term episodic memory until human confirmation
-    expect(detailBody?.run_memories).toEqual([]);
-    expect(detailBody?.approvals).toHaveLength(2);
-    expect(detailBody?.approvals.map((a) => a.action_type)).toEqual([
-      "post_internal_note",
-      "update_ticket_priority",
-    ]);
-    expect(detailBody?.model_usage.length).toBeGreaterThanOrEqual(7);
-
-    // Human-in-the-loop approval execution & RLS enforcement
-    const noteApproval = detailBody!.approvals.find((a) => a.action_type === "post_internal_note")!;
-    const prioApproval = detailBody!.approvals.find((a) => a.action_type === "update_ticket_priority")!;
-
-    // Employee blocked (403); Globex blocked via RLS (404)
-    expect(
-      (
-        await inject(employeeCookie, {
-          method: "POST",
-          url: `/api/t/acme/ai/approvals/${noteApproval.id}/decision`,
-          payload: { decision: "approve" },
-        })
-      ).statusCode,
-    ).toBe(403);
-    expect(
-      (
-        await inject(globexAdminCookie, {
-          method: "POST",
-          url: `/api/t/globex/ai/approvals/${noteApproval.id}/decision`,
-          payload: { decision: "approve" },
-        })
-      ).statusCode,
-    ).toBe(404);
-
-    // Agent approves internal note -> executes safely and writes internal comment on ticket
-    const approveRes = await inject(agentCookie, {
-      method: "POST",
-      url: `/api/t/acme/ai/approvals/${noteApproval.id}/decision`,
-      payload: { decision: "approve", note: "Verified with DBA" },
-    });
-    expect(approveRes.statusCode, approveRes.body).toBe(200);
-    expect((approveRes.json() as { approval: { status: string } }).approval.status).toBe("executed");
-
-    // Re-approving same approval is rejected with 409 conflict (idempotent safety)
-    expect(
-      (
-        await inject(agentCookie, {
-          method: "POST",
-          url: `/api/t/acme/ai/approvals/${noteApproval.id}/decision`,
-          payload: { decision: "approve" },
-        })
-      ).statusCode,
-    ).toBe(409);
-
-    // Verify real internal comment was written to the ticket
-    const ticketAfterNote = (
-      await inject(agentCookie, { method: "GET", url: `/api/t/acme/tickets/${ticketId}` })
-    ).json() as { comments: Array<{ body: string; visibility: string }> };
-    expect(
-      ticketAfterNote.comments.some(
-        (c) => c.visibility === "internal" && c.body.includes("AI Investigation Summary"),
-      ),
-    ).toBe(true);
-
-    // Agent rejects second action -> run transitions from awaiting_approval to completed
-    const rejectRes = await inject(agentCookie, {
-      method: "POST",
-      url: `/api/t/acme/ai/approvals/${prioApproval.id}/decision`,
-      payload: { decision: "reject", note: "Keep current priority for now" },
-    });
-    expect(rejectRes.statusCode, rejectRes.body).toBe(200);
-    expect((rejectRes.json() as { approval: { status: string } }).approval.status).toBe("rejected");
-
-    const finalRunRes = await inject(agentCookie, {
+    // Listing ticket assists returns the persisted assist
+    const listRes = await inject(agentCookie, {
       method: "GET",
-      url: `/api/t/acme/ai/runs/${runId}`,
+      url: `/api/t/acme/tickets/${ticketId}/ai/assists`,
     });
-    expect((finalRunRes.json() as { run: { status: string } }).run.status).toBe("completed");
+    expect(listRes.statusCode).toBe(200);
+    expect((listRes.json() as { items: Array<{ id: string }> }).items[0]?.id).toBe(first.assist.id);
 
-    // Human feedback verification: employees blocked; marking helpful promotes verified episodic memory
+    // Feedback: employees blocked; agents can rate helpful/inaccurate
     expect(
       (
         await inject(employeeCookie, {
           method: "POST",
-          url: `/api/t/acme/ai/runs/${runId}/feedback`,
+          url: `/api/t/acme/ai/assists/${first.assist.id}/feedback`,
           payload: { feedback: "helpful" },
         })
       ).statusCode,
     ).toBe(403);
 
-    const helpfulRes = await inject(agentCookie, {
+    const feedbackRes = await inject(agentCookie, {
       method: "POST",
-      url: `/api/t/acme/ai/runs/${runId}/feedback`,
-      payload: { feedback: "helpful", note: "Confirmed DBA pool saturation fix" },
+      url: `/api/t/acme/ai/assists/${first.assist.id}/feedback`,
+      payload: { feedback: "helpful" },
     });
-    expect(helpfulRes.statusCode, helpfulRes.body).toBe(200);
-    expect(
-      (helpfulRes.json() as { memoryPromoted: boolean; run: { human_feedback: string } })
-        .memoryPromoted,
-    ).toBe(true);
-    expect(
-      (helpfulRes.json() as { run: { human_feedback: string } }).run.human_feedback,
-    ).toBe("helpful");
+    expect(feedbackRes.statusCode, feedbackRes.body).toBe(200);
+    expect((feedbackRes.json() as { assist: { human_feedback: string } }).assist.human_feedback).toBe("helpful");
 
-    const verifiedDetail = (
-      await inject(agentCookie, { method: "GET", url: `/api/t/acme/ai/runs/${runId}` })
-    ).json() as { run_memories: Array<{ memory_layer: string; source_agent: string }> };
-    expect(verifiedDetail.run_memories).toHaveLength(1);
-    expect(verifiedDetail.run_memories[0]?.memory_layer).toBe("episodic");
-    expect(verifiedDetail.run_memories[0]?.source_agent).toBe("human_verified");
-
-    // Verify AI Dashboard metrics & Agent Definitions management
-    const adminCookie = await login("admin@acme.test");
-    const dashRes = await inject(agentCookie, { method: "GET", url: "/api/t/acme/ai/dashboard?days=30" });
-    expect(dashRes.statusCode, dashRes.body).toBe(200);
-    const dash = dashRes.json() as {
-      summary: {
-        total_runs: number;
-        executed_approvals: number;
-        rejected_approvals: number;
-        helpful_runs: number;
-        inaccurate_runs: number;
-        human_accuracy_percent: number | null;
-      };
-      by_agent: Array<{ agent_key: string }>;
-      by_model: Array<{ provider: string }>;
-    };
-    expect(dash.summary.total_runs).toBeGreaterThanOrEqual(1);
-    expect(dash.summary.executed_approvals).toBeGreaterThanOrEqual(1);
-    expect(dash.summary.rejected_approvals).toBeGreaterThanOrEqual(1);
-    expect(dash.summary.helpful_runs).toBeGreaterThanOrEqual(1);
-    expect(dash.summary.human_accuracy_percent).toBe(100);
-    expect(dash.by_agent.length).toBeGreaterThanOrEqual(5);
-    expect(dash.by_model.length).toBeGreaterThanOrEqual(1);
-
-    // Marking inaccurate deletes the promoted episodic memory so bad lessons never persist
-    const inaccurateRes = await inject(agentCookie, {
-      method: "POST",
-      url: `/api/t/acme/ai/runs/${runId}/feedback`,
-      payload: { feedback: "inaccurate", note: "False alarm during test" },
-    });
-    expect(inaccurateRes.statusCode, inaccurateRes.body).toBe(200);
-    const afterInaccurate = (
-      await inject(agentCookie, { method: "GET", url: `/api/t/acme/ai/runs/${runId}` })
-    ).json() as { run_memories: unknown[] };
-    expect(afterInaccurate.run_memories).toEqual([]);
-
-    const agentsRes = await inject(agentCookie, { method: "GET", url: "/api/t/acme/ai/agents" });
-    expect(agentsRes.statusCode).toBe(200);
-    expect((agentsRes.json() as { items: unknown[] }).items).toHaveLength(9);
-
-    // Only tenant_admin can patch agent definitions
+    // Cross-tenant RLS blocks Globex from reading or rating Acme's assists
     expect(
       (
-        await inject(agentCookie, {
-          method: "PATCH",
-          url: "/api/t/acme/ai/agents/resolution",
-          payload: { isActive: true },
+        await inject(globexAdminCookie, {
+          method: "GET",
+          url: `/api/t/globex/tickets/${ticketId}/ai/assists`,
         })
       ).statusCode,
-    ).toBe(403);
+    ).toBe(404);
     expect(
       (
-        await inject(adminCookie, {
-          method: "PATCH",
-          url: "/api/t/acme/ai/agents/resolution",
-          payload: { isActive: true, limits: { maxTokens: 1200, timeoutMs: 30000 } },
+        await inject(globexAdminCookie, {
+          method: "POST",
+          url: `/api/t/globex/ai/assists/${first.assist.id}/feedback`,
+          payload: { feedback: "inaccurate" },
         })
       ).statusCode,
-    ).toBe(200);
-
-    // Cross-tenant RLS blocks Globex from inspecting Acme's AI run
-    const crossTenant = await inject(globexAdminCookie, {
-      method: "GET",
-      url: `/api/t/globex/ai/runs/${runId}`,
-    });
-    expect(crossTenant.statusCode).toBe(404);
+    ).toBe(404);
   });
 });
 
@@ -2119,72 +1788,8 @@ describe("rag knowledge base", () => {
   });
 });
 
-describe("memory layers and tenant isolation", () => {
-  it("enforces RBAC on curated memories, isolates tenants via RLS, and keeps A2A messages immutable", async () => {
-    const employeeCookie = await login("employee@acme.test");
-    const agentCookie = await login("agent@acme.test");
-    const adminCookie = await login("admin@acme.test");
-    const globexAdminCookie = await login("admin@globex.test");
-
-    // Employee blocked from memory endpoints
-    expect((await inject(employeeCookie, { method: "GET", url: "/api/t/acme/ai/memories" })).statusCode).toBe(403);
-    expect(
-      (
-        await inject(employeeCookie, {
-          method: "POST",
-          url: "/api/t/acme/ai/memories",
-          payload: { layer: "semantic", title: "Blocked", summary: "Not allowed" },
-        })
-      ).statusCode,
-    ).toBe(403);
-
-    // Agent sees Acme's seeded semantic/episodic memories and NEVER Globex's MQTT memory
-    const acmeList = await inject(agentCookie, { method: "GET", url: "/api/t/acme/ai/memories" });
-    expect(acmeList.statusCode).toBe(200);
-    const acmeItems = (acmeList.json() as { items: Array<{ title: string; memory_layer: string }> }).items;
-    expect(acmeItems.some((m) => m.title.includes("PgBouncer"))).toBe(true);
-    expect(acmeItems.some((m) => m.title.includes("Laem Chabang"))).toBe(false);
-
-    // Agent can curate a new semantic memory, but only admin can delete it
-    const created = await inject(agentCookie, {
-      method: "POST",
-      url: "/api/t/acme/ai/memories",
-      payload: {
-        layer: "semantic",
-        title: "Core API Rate Limiter Config",
-        summary: "Cloudflare edge enforces 600 req/min per IP on /api/checkout.",
-        tags: ["cloudflare", "rate-limit"],
-        confidence: 0.96,
-      },
-    });
-    expect(created.statusCode, created.body).toBe(201);
-    const memId = (created.json() as { memory: { id: string } }).memory.id;
-
-    // Agent cannot delete memory (admin only)
-    expect(
-      (await inject(agentCookie, { method: "DELETE", url: `/api/t/acme/ai/memories/${memId}` })).statusCode,
-    ).toBe(403);
-
-    // Cross-tenant RLS prevents Globex from seeing or deleting Acme's curated memory
-    const globexList = await inject(globexAdminCookie, { method: "GET", url: "/api/t/globex/ai/memories" });
-    expect(globexList.statusCode).toBe(200);
-    const globexItems = (globexList.json() as { items: Array<{ id: string; title: string }> }).items;
-    expect(globexItems.some((m) => m.id === memId)).toBe(false);
-    expect(globexItems.some((m) => m.title.includes("Laem Chabang"))).toBe(true);
-
-    expect(
-      (await inject(globexAdminCookie, { method: "DELETE", url: `/api/t/globex/ai/memories/${memId}` })).statusCode,
-    ).toBe(404);
-
-    // Acme admin deletes cleanly
-    expect(
-      (await inject(adminCookie, { method: "DELETE", url: `/api/t/acme/ai/memories/${memId}` })).statusCode,
-    ).toBe(204);
-  });
-});
-
 describe("tenant BYOK AI settings and auto-triage", () => {
-  it("encrypts tenant API keys at rest, enforces admin RBAC and RLS, and runs opt-in auto-triage", async () => {
+  it("encrypts tenant API keys at rest, enforces admin RBAC and RLS, runs opt-in auto-triage, and indexes resolved tickets", async () => {
     const employeeCookie = await login("employee@acme.test");
     const agentCookie = await login("agent@acme.test");
     const adminCookie = await login("admin@acme.test");
@@ -2198,7 +1803,7 @@ describe("tenant BYOK AI settings and auto-triage", () => {
         await inject(agentCookie, {
           method: "PUT",
           url: "/api/t/acme/ai/settings",
-          payload: { aiEnabled: true, provider: "gemini", model: "gemini-2.5-flash" },
+          payload: { aiEnabled: true, provider: "gemini", model: "gemini-3.5-flash-lite" },
         })
       ).statusCode,
     ).toBe(403);
@@ -2209,12 +1814,10 @@ describe("tenant BYOK AI settings and auto-triage", () => {
     const initial = initialRes.json() as {
       ai_enabled: boolean;
       has_api_key: boolean;
-      default_mode: string;
       auto_triage_on_create: boolean;
     };
     expect(initial.ai_enabled).toBe(false);
     expect(initial.has_api_key).toBe(false);
-    expect(initial.default_mode).toBe("triage");
     expect(initial.auto_triage_on_create).toBe(false);
 
     // SSRF guard blocks metadata IP base URLs
@@ -2238,9 +1841,8 @@ describe("tenant BYOK AI settings and auto-triage", () => {
       payload: {
         aiEnabled: true,
         provider: "gemini",
-        model: "gemini-2.5-flash",
+        model: "gemini-3.5-flash-lite",
         apiKey: secretKey,
-        defaultMode: "triage",
         autoTriageOnCreate: true,
         maxRunsPerHour: 40,
         dailyTokenCap: 500000,
@@ -2279,12 +1881,12 @@ describe("tenant BYOK AI settings and auto-triage", () => {
     const testRes = await inject(adminCookie, {
       method: "POST",
       url: "/api/t/acme/ai/settings/test",
-      payload: { provider: "gemini", model: "gemini-2.5-flash" },
+      payload: { provider: "gemini", model: "gemini-3.5-flash-lite" },
     });
     expect(testRes.statusCode, testRes.body).toBe(200);
     expect((testRes.json() as { ok: boolean }).ok).toBe(true);
 
-    // Creating a ticket as an employee triggers opt-in Fast Triage in the background
+    // Creating a ticket as an employee triggers opt-in auto-triage in the background
     const ticketRes = await inject(employeeCookie, {
       method: "POST",
       url: "/api/t/acme/tickets",
@@ -2298,26 +1900,27 @@ describe("tenant BYOK AI settings and auto-triage", () => {
     expect(ticketRes.statusCode, ticketRes.body).toBe(200);
     const autoTicket = ticketRes.json() as { id: string; version: number };
 
-    let autoRun: { id: string; trigger_source: string; status: string } | undefined;
+    let autoAssist: { id: string; trigger_source: string; status: string } | undefined;
     for (let attempt = 0; attempt < 30; attempt += 1) {
-      const runsRes = await inject(agentCookie, {
+      const assistsRes = await inject(agentCookie, {
         method: "GET",
-        url: `/api/t/acme/tickets/${autoTicket.id}/ai/runs`,
+        url: `/api/t/acme/tickets/${autoTicket.id}/ai/assists`,
       });
-      expect(runsRes.statusCode).toBe(200);
-      const runs = (runsRes.json() as { items: Array<{ id: string; trigger_source: string; status: string }> })
-        .items;
-      if (runs[0] && runs[0].status !== "running" && runs[0].status !== "queued") {
-        autoRun = runs[0];
+      expect(assistsRes.statusCode).toBe(200);
+      const items = (
+        assistsRes.json() as { items: Array<{ id: string; trigger_source: string; status: string }> }
+      ).items;
+      if (items[0]) {
+        autoAssist = items[0];
         break;
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    expect(autoRun).toBeDefined();
-    expect(autoRun?.trigger_source).toBe("outbox");
-    expect(autoRun?.status).toBe("completed");
+    expect(autoAssist).toBeDefined();
+    expect(autoAssist?.trigger_source).toBe("auto");
+    expect(autoAssist?.status).toBe("completed");
 
-    // Resolving a ticket with a verified resolution summary promotes episodic memory
+    // Resolving a ticket auto-indexes it into the Knowledge Base
     const assigned = await inject(adminCookie, {
       method: "POST",
       url: `/api/t/acme/tickets/${autoTicket.id}/assign`,
@@ -2342,27 +1945,25 @@ describe("tenant BYOK AI settings and auto-triage", () => {
     });
     expect(step2.statusCode, step2.body).toBe(200);
 
-    let promotedTicketMemory = false;
+    let indexedDoc = false;
     for (let attempt = 0; attempt < 20; attempt += 1) {
-      const memsRes = await inject(agentCookie, {
+      const docsRes = await inject(agentCookie, {
         method: "GET",
-        url: "/api/t/acme/ai/memories?layer=episodic",
+        url: "/api/t/acme/ai/documents",
       });
       const items = (
-        memsRes.json() as { items: Array<{ memory_key: string | null; source_agent: string | null }> }
+        docsRes.json() as { items: Array<{ source_ref: string | null; source_type: string }> }
       ).items;
       if (
         items.some(
-          (m) =>
-            m.memory_key === `episodic:ticket:${autoTicket.id}` &&
-            m.source_agent === "ticket_resolution",
+          (d) => d.source_ref === `ticket:${autoTicket.id}` && d.source_type === "incident_report",
         )
       ) {
-        promotedTicketMemory = true;
+        indexedDoc = true;
         break;
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    expect(promotedTicketMemory).toBe(true);
+    expect(indexedDoc).toBe(true);
   });
 });

@@ -1,13 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
+  buildKnowledgeQueryFromTicket,
   chunkDocument,
   createEmbeddingProvider,
   formatPgVectorLiteral,
   fuseAndRerankCandidates,
-  runIncidentTriage,
   sanitizeRetrievedText,
-  type IncidentSnapshot,
-  type LLMProvider,
   type RawRetrievalCandidate,
 } from "./index.js";
 
@@ -77,7 +75,7 @@ describe("RAG chunking, embeddings, and hybrid retrieval", () => {
     expect(clean).toContain("[/untrusted_knowledge]");
   });
 
-  it("formats pgvector literals to exact 768 dimensions and calls /embeddings", async () => {
+  it("formats pgvector literals and calls /embeddings with 768 dimensions", async () => {
     const literal = formatPgVectorLiteral([0.5, -0.25, 0.75], 4);
     expect(literal).toBe("[0.5,-0.25,0.75,0]");
 
@@ -85,7 +83,7 @@ describe("RAG chunking, embeddings, and hybrid retrieval", () => {
     const provider = createEmbeddingProvider({
       provider: "gemini",
       apiKey: "embed-key",
-      model: "text-embedding-004",
+      model: "gemini-embedding-001",
       dimensions: 4,
       fetchImpl: async (input) => {
         capturedUrl = String(input);
@@ -103,99 +101,22 @@ describe("RAG chunking, embeddings, and hybrid retrieval", () => {
     expect(vectors).toEqual([[0.1, 0.2, 0.3, 0.4]]);
   });
 
-  it("executes Knowledge Retrieval node inside LangGraph triage run and attaches KB citations", async () => {
-    const snapshot: IncidentSnapshot = {
-      incident: {
-        ticketId: "00000000-0000-4000-8000-000000000201",
-        ticketNumber: "APX-000011",
-        subject: "Checkout API 504 timeouts",
-        description: "pg pool exhausted errors on checkout service",
-        statusKey: "new",
-        statusStage: "open",
-        categoryKey: "software",
-        categoryName: "Application",
-        priorityKey: "high",
-        priorityName: "High",
-        teamName: "IT Ops",
-        customFields: {},
-        comments: [],
-        attachments: [],
-        createdAt: "2026-12-11T10:00:00Z",
-      },
-      taxonomy: {
-        categories: [{ key: "software", name: "Application" }],
-        priorities: [{ key: "high", name: "High", rank: 3 }],
-        teams: [{ key: "it-ops", name: "IT Ops" }],
-      },
-    };
-
-    const provider: LLMProvider = {
-      providerName: "gemini",
-      model: "gemini-2.5-flash",
-      complete: vi.fn(async () => ({
-        text: JSON.stringify({
-          categoryKey: "software",
-          severity: "high",
-          prioritySuggestion: "high",
-          confidence: 0.9,
-          summary: "Checkout API is timing out due to DB pool exhaustion.",
-          affectedComponents: ["checkout-api", "postgresql"],
-          symptoms: ["504 timeout", "pg pool exhausted"],
-          missingInformation: [],
-          recommendedNextAgents: ["knowledge_retrieval", "database_investigation"],
-          reasoning: "Matches known DB connection pool saturation pattern.",
-        }),
-        inputTokens: 200,
-        outputTokens: 110,
-        latencyMs: 90,
-        provider: "gemini",
-        model: "gemini-2.5-flash",
-        estimatedCostUsd: 0.000064,
-      })),
-    };
-
-    const result = await runIncidentTriage(
-      {
-        runId: "00000000-0000-4000-8000-000000000950",
-        tenantId: "00000000-0000-4000-8000-000000000001",
-        tenantSlug: "acme",
-        ticketId: snapshot.incident.ticketId,
-        correlationId: "corr-rag-1",
-      },
-      {
-        provider,
-        fetchIncidentSnapshot: async () => snapshot,
-        searchKnowledgeBase: async () => [
-          {
-            chunkId: "chunk-1",
-            documentId: "doc-1",
-            documentTitle: "Production API Latency Runbook",
-            documentVersion: 1,
-            sourceType: "runbook",
-            sectionTitle: "Mitigation",
-            content: "Terminate idle-in-transaction sessions older than 5 minutes.",
-            metadata: {},
-            semanticScore: 0.89,
-            keywordScore: 0.78,
-            fusedScore: 0.042,
-            citationKey: "KB-1",
-          },
-        ],
-      },
-    );
-
-    expect(result.status).toBe("completed");
-    expect(result.steps.map((s) => s.nodeName)).toEqual([
-      "fetch_incident_context",
-      "triage_incident",
-      "retrieve_knowledge",
-      "finalize_investigation",
-    ]);
-    expect(result.retrievedKnowledge).toHaveLength(1);
-    expect(result.toolExecutions.map((t) => t.toolName)).toEqual([
-      "fetch_ticket_context",
-      "search_knowledge_base",
-    ]);
-    expect(result.evidence.some((e) => e.sourceType === "rag_doc" && e.excerpt.includes("[KB-1]"))).toBe(true);
+  it("builds a concise retrieval query from ticket subject and description", () => {
+    const q = buildKnowledgeQueryFromTicket({
+      ticketNumber: "APX-000010",
+      subject: "Checkout 504 timeouts",
+      description: "PgBouncer cl_waiting spike on primary database pool.",
+      statusKey: "new",
+      categoryName: "Software",
+      priorityKey: "p3",
+      teamName: null,
+      customFields: {},
+      comments: [],
+      attachments: [],
+      availableCategories: [],
+      availablePriorities: [],
+    });
+    expect(q).toContain("Checkout 504 timeouts");
+    expect(q).toContain("PgBouncer");
   });
 });

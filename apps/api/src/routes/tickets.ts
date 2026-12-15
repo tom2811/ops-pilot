@@ -6,7 +6,6 @@ import {
   commentSchema,
   createTicketLinkSchema,
   createTicketSchema,
-  formatTicketNumber,
   mergeTicketSchema,
   routePreviewSchema,
   ticketUpdateSchema,
@@ -16,10 +15,9 @@ import { requireAuth, requirePermission, requireTenant } from "../auth.js";
 import { withTenant } from "../db.js";
 import { AppError, badRequest } from "../errors.js";
 import { previewRoute } from "../domain/routing.js";
-import { startTicketInvestigation } from "../domain/ai.js";
+import { executeTicketAssist } from "../domain/aiAssist.js";
 import { resolveTenantAiRuntime } from "../domain/aiSettings.js";
 import { indexResolvedTicket } from "../domain/knowledge.js";
-import { upsertEpisodicMemory } from "../domain/memory.js";
 import {
   addComment,
   applyTransition,
@@ -170,7 +168,7 @@ export async function ticketRoutes(
   });
 
   app.post("/t/:tenantSlug/tickets", async (req) => {
-    const { userId, tenantId, tenantSlug, role } = context(req);
+    const { userId, tenantId, role } = context(req);
     const input = createTicketSchema.parse(req.body);
     const created = await withTenant(tenantId, userId, async (client) =>
       createTicket(
@@ -195,25 +193,20 @@ export async function ticketRoutes(
           resolveTenantAiRuntime(client, tenantId, options),
         );
         if (!runtime.enabled || !runtime.autoTriageOnCreate) return;
-        await startTicketInvestigation({
+        await executeTicketAssist({
           tenantId,
-          tenantSlug,
           ticketId: created.id,
           userId,
           role,
           correlationId: req.correlationId,
           idempotencyKey: `auto-triage:${created.id}`,
-          mode: "triage",
-          triggerSource: "outbox",
+          triggerSource: "auto",
           allowSystemTrigger: true,
           providerOverride: options.aiProvider,
           embeddingProviderOverride: options.embeddingProvider,
-          onBackgroundError: (err) => {
-            req.log.warn({ err, ticketId: created.id }, "auto-triage background execution failed");
-          },
         });
       } catch (err) {
-        req.log.warn({ err, ticketId: created.id }, "opt-in auto-triage trigger skipped");
+        req.log.warn({ err, ticketId: created.id }, "opt-in auto-triage skipped");
       }
     })();
 
@@ -288,8 +281,6 @@ export async function ticketRoutes(
     if (updated.status_stage === "resolved") {
       void withTenant(tenantId, userId, async (client) => {
         const runtime = await resolveTenantAiRuntime(client, tenantId, options);
-        if (!runtime.enabled) return;
-
         await indexResolvedTicket(client, {
           tenantId,
           ticketId: params.ticketId,
@@ -298,50 +289,8 @@ export async function ticketRoutes(
           correlationId: req.correlationId,
           embeddingProvider: runtime.embeddingProvider,
         });
-
-        const resolutionSummary = updated.resolution_summary?.trim();
-        if (resolutionSummary) {
-          const settingsRes = await client.query<{ ticket_prefix: string }>(
-            `select ticket_prefix from tenant_settings where tenant_id = $1`,
-            [tenantId],
-          );
-          const ticketNumber = formatTicketNumber(
-            settingsRes.rows[0]?.ticket_prefix ?? "OPS",
-            updated.number,
-          );
-          const categoryTag = updated.category_name
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, "-")
-            .replace(/^-|-$/g, "");
-          await upsertEpisodicMemory(client, {
-            tenantId,
-            runId: null,
-            ticketId: params.ticketId,
-            episodic: {
-              memoryKey: `episodic:ticket:${params.ticketId}`,
-              title: `${ticketNumber}: ${updated.subject}`.slice(0, 220),
-              summary: `Resolved incident ${ticketNumber}: ${updated.subject}. Verified resolution: ${resolutionSummary}`.slice(
-                0,
-                1800,
-              ),
-              content: {
-                ticketNumber,
-                rootCause: resolutionSummary,
-                verdict: "approved",
-                confidence: 0.95,
-                recommendedActions: [resolutionSummary],
-                failedApproaches: [],
-                specialistHypotheses: [],
-              },
-              tags: [categoryTag, "resolved", "verified"].filter(Boolean),
-              confidence: 0.95,
-              sourceAgent: "ticket_resolution",
-            },
-            embeddingProvider: runtime.embeddingProvider,
-          });
-        }
       }).catch((err) => {
-        req.log.warn({ err, ticketId: params.ticketId }, "resolved ticket RAG/memory indexing failed");
+        req.log.warn({ err, ticketId: params.ticketId }, "resolved ticket knowledge base indexing failed");
       });
     }
     return updated;

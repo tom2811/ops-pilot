@@ -71,35 +71,15 @@ const envSchema = z.object({
     (value) => (value === "" ? undefined : value),
     z.string().min(1).optional(),
   ),
-  AI_MAX_RUNS_PER_HOUR: z.coerce.number().int().positive().default(10),
+  AI_MAX_RUNS_PER_HOUR: z.coerce.number().int().positive().default(20),
   AI_DAILY_TOKEN_CAP: z.coerce.number().int().positive().default(250_000),
   AI_STEP_TIMEOUT_MS: z.preprocess(
     (value) => (value === "" ? undefined : value),
     z.coerce.number().int().min(5_000).max(300_000).optional(),
   ),
-  AI_A2A_SECRET: z.preprocess(
-    (value) => (value === "" ? undefined : value),
-    z.string().min(16).optional(),
-  ),
   AI_CREDENTIALS_KEY: z.preprocess(
     (value) => (value === "" ? undefined : value),
     z.string().min(16).optional(),
-  ),
-  AI_REASONING_PROVIDER: z.preprocess(
-    (value) => (value === "" ? undefined : value),
-    z.enum(["gemini", "ollama", "groq", "vllm", "openai", "openrouter"]).optional(),
-  ),
-  AI_REASONING_BASE_URL: z.preprocess(
-    (value) => (value === "" ? undefined : value),
-    z.string().min(1).optional(),
-  ),
-  AI_REASONING_API_KEY: z.preprocess(
-    (value) => (value === "" ? undefined : value),
-    z.string().min(1).optional(),
-  ),
-  AI_REASONING_MODEL: z.preprocess(
-    (value) => (value === "" ? undefined : value),
-    z.string().min(1).optional(),
   ),
 });
 

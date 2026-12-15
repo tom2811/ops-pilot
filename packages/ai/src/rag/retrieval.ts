@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { IncidentContext, TriageResult } from "../schemas.js";
+import type { TicketAssistInput } from "../schemas.js";
 import { documentSourceTypeSchema } from "./chunker.js";
 
 export const retrievedChunkSchema = z.object({
@@ -138,14 +138,7 @@ export function fuseAndRerankCandidates(input: {
   }));
 }
 
-export function buildKnowledgeQueryFromTriage(
-  incident: IncidentContext,
-  triage: TriageResult | null,
-): string {
-  const parts: string[] = [incident.subject];
-  if (triage) {
-    parts.push(...triage.affectedComponents.slice(0, 4));
-    parts.push(...triage.symptoms.slice(0, 4));
-  }
-  return parts.join(" ").replace(/\s+/g, " ").trim().slice(0, 400);
+export function buildKnowledgeQueryFromTicket(ticket: TicketAssistInput): string {
+  const snippet = ticket.description.replace(/\s+/g, " ").trim().slice(0, 220);
+  return `${ticket.subject} ${snippet}`.replace(/\s+/g, " ").trim().slice(0, 360);
 }
