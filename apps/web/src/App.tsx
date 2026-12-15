@@ -40,12 +40,6 @@ const UsersPage = lazy(() => import("./pages/UsersPage.js").then((m) => ({ defau
 const KnowledgeBasePage = lazy(() =>
   import("./pages/KnowledgeBasePage.js").then((m) => ({ default: m.KnowledgeBasePage })),
 );
-const ApprovalCenterPage = lazy(() =>
-  import("./pages/ApprovalCenterPage.js").then((m) => ({ default: m.ApprovalCenterPage })),
-);
-const AiDashboardPage = lazy(() =>
-  import("./pages/AiDashboardPage.js").then((m) => ({ default: m.AiDashboardPage })),
-);
 
 function TenantLayoutSkeleton({
   collapsed,
@@ -82,11 +76,9 @@ function TenantLayoutSkeleton({
             <div className="sb-item" style={{ opacity: 0.6 }}><Icon name="overview" /><span className="sb-item-label">Overview</span></div>
             <div className="sb-item" style={{ opacity: 0.6 }}><Icon name="ticket" /><span className="sb-item-label">Tickets</span></div>
             <div className="sb-item" style={{ opacity: 0.6 }}><Icon name="book" /><span className="sb-item-label">Knowledge base</span></div>
-            <div className="sb-item" style={{ opacity: 0.6 }}><Icon name="check" /><span className="sb-item-label">Approvals</span></div>
           </div>
           <div>
             <p className="sb-label">Insights</p>
-            <div className="sb-item" style={{ opacity: 0.6 }}><Icon name="ai" /><span className="sb-item-label">AI operations</span></div>
             <div className="sb-item" style={{ opacity: 0.6 }}><Icon name="reports" /><span className="sb-item-label">Reports</span></div>
             <div className="sb-item" style={{ opacity: 0.6 }}><Icon name="audit" /><span className="sb-item-label">Audit log</span></div>
             <div className="sb-item" style={{ opacity: 0.6 }}><Icon name="email" /><span className="sb-item-label">Email logs</span></div>
@@ -226,8 +218,6 @@ function sectionTitle(pathname: string): string {
   if (pathname.includes("/users")) return "People";
   if (pathname.includes("/email-logs")) return "Email delivery logs";
   if (pathname.includes("/knowledge")) return "Knowledge base";
-  if (pathname.includes("/approvals")) return "Approval center";
-  if (pathname.includes("/ai-dashboard")) return "AI operations";
   if (pathname.includes("/audit")) return "Audit log";
   if (/\/tickets\/[^/]+/.test(pathname)) return "Ticket";
   return "Tickets";
@@ -337,19 +327,13 @@ function TenantLayout() {
         makeItem("overview", "Overview", "overview"),
         makeItem("tickets", "Tickets", "ticket"),
         ...(membership.role !== "employee"
-          ? [
-              makeItem("knowledge", "Knowledge base", "book"),
-              makeItem("approvals", "Approvals", "check"),
-            ]
+          ? [makeItem("knowledge", "Knowledge base", "book")]
           : []),
       ],
     },
     {
       label: "Insights",
       items: [
-        ...(membership.role !== "employee"
-          ? [makeItem("ai-dashboard", "AI operations", "ai")]
-          : []),
         ...(can("reports.view") ? [makeItem("reports", "Reports", "reports")] : []),
         ...(can("audit.view") ? [makeItem("audit", "Audit log", "audit")] : []),
         ...(can("audit.view") || can("config.manage") ? [makeItem("email-logs", "Email logs", "email")] : []),
@@ -653,8 +637,6 @@ export function App() {
           <Route path="audit" element={<AuditLogPage />} />
           <Route path="email-logs" element={<EmailLogsPage />} />
           <Route path="knowledge" element={<KnowledgeBasePage />} />
-          <Route path="approvals" element={<ApprovalCenterPage />} />
-          <Route path="ai-dashboard" element={<AiDashboardPage />} />
         </Route>
         <Route path="*" element={<NotFound />} />
         </Routes>

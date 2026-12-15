@@ -16,7 +16,7 @@ OpsPilot is designed as a production-grade service desk architecture demonstrati
 - **Lossless Ticket Merging**: Multi-participant tracking, zero-loss attachment migration with database bytea blob persistence, and non-intrusive internal audit notes that preserve first-response SLA metrics.
 - **Production Observability**: Native Prometheus metrics endpoint (`/api/metrics`), worker liveness heartbeats, correlation ID propagation across all logs, and health check probes.
 - **Responsive Desktop-to-Phone Interface**: Off-canvas navigation, fluid tables, phone card layouts, and `100dvh` shells keep every workspace usable from 320 px through desktop widths without page-level horizontal scrolling.
-- **Autonomous Multi-Agent AI Operations (`@opspilot/ai`)**: Stateful LangGraph workflow supporting Fast (Triage + RAG) and Deep (Multi-Agent) modes, encrypted per-tenant BYOK provider configuration (Gemini, Groq, OpenAI, OpenRouter, Ollama, vLLM), opt-in auto-triage on ticket creation, hybrid `pgvector` + BM25 RAG with citations, human-verified episodic memory & feedback accuracy metrics, HMAC-signed A2A messaging, and a human-in-the-loop Approval Center.
+- **Lean AI Assist & Hybrid Knowledge Base (`@opspilot/ai`)**: Tenant-isolated Knowledge Base (`pgvector` + FTS + `pg_trgm` hybrid search with auto-indexed resolved tickets), single-call inline **AI Assist** (triage summary, `[KB-N]` citations, 1-click draft reply / internal note insertion, 1-click priority apply, and helpfulness feedback), encrypted per-tenant BYOK provider settings (Gemini, Groq, OpenAI, OpenRouter, Ollama, vLLM), and opt-in auto-triage on ticket creation.
 
 ---
 
@@ -223,7 +223,7 @@ stateDiagram-v2
 | **Validation** | Zod | Single source of truth for runtime validation and static TypeScript inference. |
 | **Frontend** | React 19 + Vite | Component-driven administrative UI, lightweight state management, zero bundle bloat. |
 | **Database** | PostgreSQL 17 + pgvector | Advanced ACID primitives: forced RLS, composite foreign keys, advisory locks, bytea blobs, and `vector(768)` HNSW RAG search. |
-| **AI Orchestration** | LangGraph (TS) + OpenAI-compatible Router | Bounded multi-agent state graphs, parallel specialist execution, critic revision loops, and routing across Gemini, Ollama, and vLLM. |
+| **AI Assist** | `@opspilot/ai` + OpenAI-compatible Client | Single-call structured ticket triage and draft replies grounded in hybrid `pgvector` + FTS search across Gemini, Groq, OpenAI, OpenRouter, Ollama, and vLLM. |
 | **Automation** | n8n Community Edition | Extensible workflow orchestration executing outside the core transaction boundary. |
 | **Integration Testing** | Testcontainers | Real PostgreSQL instances instantiated in Docker during automated test execution. |
 
@@ -237,11 +237,10 @@ ops-pilot/
 │   ├── api/             # Fastify REST service, domain services, and worker daemon
 │   └── web/             # React 19 SPA, workspace consoles, reports, and admin panels
 ├── packages/
-│   ├── ai/              # LangGraph multi-agent orchestration, RAG, MRP memory, A2A protocol, eval harness
+│   ├── ai/              # Single-call Ticket Assist, hybrid RAG chunking/RRF, OpenAI-compatible LLM & embedding clients
 │   ├── core/            # Domain math (SLA, business hours, routing matcher, scrypt)
-│   └── db/              # SQL migrations (001-035), app role definition, and seed fixtures
-├── evaluations/         # 36-incident IT operations benchmark dataset and runner
-├── docs/                # AI platform architecture guide and ADRs
+│   └── db/              # SQL migrations (001-030), app role definition, and seed fixtures
+├── docs/                # Architecture notes and testing docs
 ├── deploy/
 │   ├── n8n/             # Preconfigured workflow automation templates
 │   ├── nginx.conf       # Reverse proxy template and security header definitions
@@ -310,24 +309,21 @@ Everything else is derived or added during triage: the ticket number, status, pr
 | `GET` | `/api/health` | PostgreSQL database readiness probe | Public |
 | `GET` | `/api/health/live` | Process liveness probe | Public |
 
-### AI Operations, RAG Knowledge & Approvals
+### AI Assist & Knowledge Base
 
 | Method | Path | Description | Access |
 |---|---|---|---|
-| `POST` | `/api/t/:tenantSlug/tickets/:id/ai/investigations` | Starts idempotent Fast (Triage + RAG) or Deep (Multi-Agent) LangGraph run | Agent / Admin |
-| `GET` | `/api/t/:tenantSlug/ai/runs/:runId` | Returns steps, plans, specialist outputs, diagnosis, critic evals, A2A trace, and approvals | Agent / Admin |
-| `POST` | `/api/t/:tenantSlug/ai/runs/:runId/feedback` | Records `helpful` / `inaccurate` human feedback and promotes or removes verified episodic context | Agent / Admin |
-| `GET` / `PUT` | `/api/t/:tenantSlug/ai/settings` | Reads or updates AES-256-GCM encrypted workspace BYOK provider, default depth, and auto-triage settings | Tenant Admin |
+| `GET` | `/api/t/:tenantSlug/ai/status` | Reports active AI Assist provider, model, and workspace caps | Agent / Admin |
+| `GET` / `PUT` | `/api/t/:tenantSlug/ai/settings` | Reads or updates AES-256-GCM encrypted workspace BYOK provider and auto-triage settings | Tenant Admin |
 | `POST` | `/api/t/:tenantSlug/ai/settings/test` | Validates workspace BYOK provider credentials and latency with SSRF protection | Tenant Admin |
-| `GET` / `POST` | `/api/t/:tenantSlug/ai/documents` | Lists or ingests versioned Markdown runbooks into pgvector | Agent / Admin (write: Admin) |
+| `POST` | `/api/t/:tenantSlug/tickets/:id/ai/assist` | Runs idempotent 1-call KB-grounded triage and draft reply generation | Agent / Admin |
+| `GET` | `/api/t/:tenantSlug/tickets/:id/ai/assists` | Lists recent AI Assist summaries and citations for a ticket | Agent / Admin |
+| `POST` | `/api/t/:tenantSlug/ai/assists/:assistId/feedback` | Records `helpful` / `inaccurate` agent feedback on an assist | Agent / Admin |
+| `GET` / `POST` | `/api/t/:tenantSlug/ai/documents` | Lists or ingests versioned Markdown/text runbooks into pgvector | Agent / Admin (write: Admin) |
 | `POST` | `/api/t/:tenantSlug/ai/documents/reindex` | Backfills missing `pgvector` embeddings across tenant knowledge chunks | Tenant Admin |
-| `POST` | `/api/t/:tenantSlug/ai/search` | Hybrid semantic (`pgvector`) + BM25 full-text search with citations | Agent / Admin |
-| `GET` / `POST` | `/api/t/:tenantSlug/ai/memories` | Lists or curates tenant-isolated semantic/episodic operational memories | Agent / Admin |
-| `GET` | `/api/t/:tenantSlug/ai/approvals` | Lists pending and historical human-approval resolution actions | Agent / Admin |
-| `POST` | `/api/t/:tenantSlug/ai/approvals/:id/decision` | Approves (executes allowlisted tool) or rejects a proposed AI action | Agent / Admin |
-| `GET` | `/api/t/:tenantSlug/ai/dashboard` | AI telemetry: runs, human accuracy, latency, token usage, cost, and critic verdicts | Agent / Admin |
+| `POST` | `/api/t/:tenantSlug/ai/search` | Hybrid semantic (`pgvector`) + BM25 full-text + trigram search with citations | Agent / Admin |
 
-See [docs/architecture/ai-platform.md](docs/architecture/ai-platform.md) and [docs/decisions/001-embedded-langgraph-ts.md](docs/decisions/001-embedded-langgraph-ts.md) for detailed AI architecture and trade-offs.
+See [docs/architecture/ai-assist.md](docs/architecture/ai-assist.md) for schema, RLS, and security details.
 
 ---
 
@@ -382,7 +378,7 @@ docker compose up --build
 - **n8n Automation Engine**: `http://localhost:5678`
 - **PostgreSQL Database**: `localhost:5433`
 
-The one-shot `bootstrap` container verifies role privileges and applies migrations `001` through `035`. Demo workspaces and test accounts are optional and live in the `demo` profile, and local Ollama inference lives in the `ai` profile:
+The one-shot `bootstrap` container verifies role privileges and applies migrations `001` through `030`. Demo workspaces and test accounts are optional and live in the `demo` profile, and local Ollama inference lives in the `ai` profile:
 
 ```bash
 docker compose --profile demo run --rm -e INCLUDE_TEST_ACCOUNTS=true seed
@@ -412,13 +408,10 @@ OpsPilot maintains comprehensive test coverage across both unit math and full da
 # Run unit tests (SLA business calculations, routing matcher, scrypt)
 pnpm --filter @opspilot/core test
 
-# Run AI orchestration, RAG, A2A security, and 36-incident evaluation tests
+# Run AI Assist, prompt-injection safety, and hybrid RAG unit tests
 pnpm --filter @opspilot/ai test
 
-# Run reproducible 36-incident RAG and multi-agent benchmark report
-pnpm eval:benchmark
-
-# Run integration tests (PostgreSQL pgvector Testcontainers, RLS, approvals, merging)
+# Run integration tests (PostgreSQL pgvector Testcontainers, RLS, AI Assist, KB, merging)
 pnpm --filter @opspilot/api test
 
 # Monorepo typechecking

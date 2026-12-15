@@ -72,9 +72,9 @@ export function KnowledgeBasePage() {
   if (role === "employee") {
     return (
       <div className="stack-lg">
-        <PageHeader eyebrow="AI Operations" title="Knowledge base" />
+        <PageHeader eyebrow="Workspace" title="Knowledge base" />
         <EmptyState title="Knowledge base is restricted">
-          Technical runbooks and RAG indexes are available to support agents and administrators.
+          Technical runbooks and indexed incident guides are available to support agents and administrators.
         </EmptyState>
       </div>
     );
@@ -219,7 +219,7 @@ export function KnowledgeBasePage() {
   return (
     <div className="stack-lg">
       <PageHeader
-        eyebrow="AI Operations"
+        eyebrow="Workspace"
         title="Knowledge base"
         actions={
           canManage ? (
@@ -242,7 +242,7 @@ export function KnowledgeBasePage() {
         }
       >
         <p className="muted">
-          Tenant-isolated runbooks, troubleshooting guides, and resolved incidents indexed for hybrid RAG retrieval.
+          Tenant-isolated runbooks, troubleshooting guides, and resolved tickets indexed for hybrid search and AI Assist.
         </p>
       </PageHeader>
 
@@ -323,7 +323,7 @@ export function KnowledgeBasePage() {
         </div>
         {docs.length === 0 ? (
           <EmptyState title="No documents indexed yet">
-            Add a runbook or troubleshooting guide to ground AI investigations in your team's procedures.
+            Add a runbook or troubleshooting guide to help agents search procedures and ground AI Assist replies.
           </EmptyState>
         ) : (
           <div className="table-wrap">

@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { api, del, errorMessage, humanize, patch, post, put } from "../api.js";
 import { useAuth } from "../auth.js";
 import { EmptyState, ErrorAlert, PageHeader, PageSkeleton } from "../components.js";
+import { AiSettingsSection } from "../components/AiSettingsSection.js";
 import { Select, useConfirm, useToast } from "../ui.js";
 import type {
   CannedResponse,
@@ -510,6 +511,7 @@ export function AdminPage() {
         <a href="#canned-responses">Canned responses</a>
         <a href="#smtp">SMTP & Inbound</a>
         <a href="#notifications">Templates</a>
+        <a href="#ai-assistant">AI Assistant</a>
       </nav>
 
       <section className="card" id="settings">
@@ -1569,6 +1571,13 @@ export function AdminPage() {
           ))}
         </div>
       </section>
+
+      <div className="admin-section-divider">
+        <div className="eyebrow">Assistant</div>
+        <h3>AI Ticket Assist</h3>
+      </div>
+
+      <AiSettingsSection tenantSlug={tenantSlug} canManage={canManage} />
     </div>
   );
 }

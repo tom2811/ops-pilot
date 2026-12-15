@@ -6,7 +6,7 @@ import { useAuth } from "../auth.js";
 import { DetailSkeleton, EmptyState, ErrorAlert, PriorityBadge, SlaBadge, StatusBadge } from "../components.js";
 import { Select, useConfirm, useToast } from "../ui.js";
 import type { Config, CustomField, TicketDetail, TicketLink, TicketLinkType } from "../types.js";
-import { AiInvestigationPanel } from "../components/AiInvestigationPanel.js";
+import { TicketAssistPanel } from "../components/TicketAssistPanel.js";
 import { CustomFieldInput } from "./TicketsPage.js";
 
 function linkTypeLabel(type: TicketLinkType): string {
@@ -90,6 +90,8 @@ export function TicketDetailPage() {
   const toast = useToast();
   const role = memberships.find((item) => item.slug === tenantSlug)?.role ?? "employee";
   const canAgent = role === "agent" || role === "tenant_admin";
+  const canManageAi =
+    memberships.find((item) => item.slug === tenantSlug)?.permissions.includes("config.manage") ?? false;
 
   const [detail, setDetail] = useState<TicketDetail | null>(null);
   const [config, setConfig] = useState<Config | null>(null);
@@ -105,6 +107,7 @@ export function TicketDetailPage() {
 
   const [commentBody, setCommentBody] = useState("");
   const [internal, setInternal] = useState(false);
+  const commentBoxRef = useRef<HTMLTextAreaElement>(null);
 
   const [teamId, setTeamId] = useState("");
   const [assigneeId, setAssigneeId] = useState("");
@@ -381,6 +384,25 @@ export function TicketDetailPage() {
       "agent.name": user?.displayName ?? "",
     });
     setCommentBody((current) => (current ? `${current}\n\n${text}` : text));
+  }
+
+  function handleInsertAiDraft(body: string, isInternal: boolean): void {
+    setInternal(isInternal);
+    setCommentBody((current) => (current.trim() ? `${current}\n\n${body}` : body));
+    requestAnimationFrame(() => {
+      commentBoxRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      commentBoxRef.current?.focus();
+    });
+    toast.success(isInternal ? "Internal note inserted into composer." : "Draft reply inserted into composer.");
+  }
+
+  async function handleApplyAiPriority(priorityId: string, priorityLabel: string): Promise<void> {
+    if (!detail) return;
+    await patch(`/t/${tenantSlug}/tickets/${ticketId}`, {
+      priorityId,
+      expectedVersion: detail.version,
+    });
+    await reload(`Priority updated to ${priorityLabel}.`);
   }
 
   async function submitComment(countsAsFirstResponse = false): Promise<void> {
@@ -812,7 +834,15 @@ export function TicketDetailPage() {
           </section>
 
           {role !== "employee" && (
-            <AiInvestigationPanel tenantSlug={tenantSlug} ticketId={detail.id} />
+            <TicketAssistPanel
+              tenantSlug={tenantSlug}
+              ticketId={detail.id}
+              canManageAi={canManageAi}
+              currentPriorityKey={detail.priority_key}
+              availablePriorities={config?.priorities ?? []}
+              onInsertReply={handleInsertAiDraft}
+              onApplyPriority={handleApplyAiPriority}
+            />
           )}
 
           <section className="card">
@@ -1030,6 +1060,7 @@ export function TicketDetailPage() {
                 </div>
               )}
               <textarea
+                ref={commentBoxRef}
                 rows={4}
                 placeholder="Write a reply..."
                 value={commentBody}

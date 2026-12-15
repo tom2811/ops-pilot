@@ -421,7 +421,6 @@ export type AiStatus = {
   source: "override" | "tenant_byok" | "server_default" | "disabled";
   provider: string;
   model: string;
-  default_mode: "triage" | "full";
   auto_triage_on_create: boolean;
   max_runs_per_hour: number;
   daily_token_cap: number;
@@ -435,7 +434,6 @@ export type AiTenantSettings = {
   embedding_model: string | null;
   has_api_key: boolean;
   key_last4: string | null;
-  default_mode: "triage" | "full";
   auto_triage_on_create: boolean;
   max_runs_per_hour: number;
   daily_token_cap: number;
@@ -443,19 +441,6 @@ export type AiTenantSettings = {
   server_default_provider: string;
   server_default_model: string;
   updated_at: string | null;
-};
-
-export type AiTriageOutput = {
-  categoryKey: string;
-  severity: "low" | "medium" | "high" | "critical";
-  prioritySuggestion: string;
-  confidence: number;
-  summary: string;
-  affectedComponents: string[];
-  symptoms: string[];
-  missingInformation: string[];
-  recommendedNextAgents: string[];
-  reasoning: string;
 };
 
 export type AiKnowledgeCitation = {
@@ -498,285 +483,32 @@ export type AiDocumentChunk = {
   created_at: string;
 };
 
-export type AiSpecialistFinding = {
-  agentKey: string;
-  taskKey: string;
-  planVersion: number;
-  status: "completed" | "failed";
-  hypothesis: string;
-  findings: string[];
-  supportingCitations: string[];
-  confidence: number;
-  recommendedChecks: string[];
-  error: string | null;
-};
-
-export type AiDiagnosisOutput = {
-  rootCause: string;
-  confidence: number;
-  impactAssessment: string;
-  supportingEvidence: string[];
-  alternativeHypotheses: string[];
-  recommendedActions: string[];
-  reasoning: string;
-};
-
-export type AiPlan = {
-  id: string;
-  version: number;
-  objective: string;
-  strategy: string;
-  revision_reason: string | null;
-  status: string;
-  created_at: string;
-};
-
-export type AiPlanTask = {
-  id: string;
-  plan_id: string;
-  task_key: string;
-  assigned_agent: string;
-  title: string;
-  instructions: string;
-  status: string;
-  output: AiSpecialistFinding | null;
-  error: string | null;
-};
-
-export type AiEvaluation = {
-  id: string;
-  iteration: number;
-  verdict: "approved" | "revise" | "insufficient_evidence";
-  confidence: string | number;
-  evidence_sufficiency: string | number;
-  issues: string[];
-  missing_checks: string[];
-  feedback: string;
-  created_at: string;
-};
-
-export type AiRecalledMemory = {
-  id: string;
-  layer: "working" | "episodic" | "semantic";
-  memoryKey?: string | null;
-  title: string;
+export type AiTicketAssistResult = {
   summary: string;
-  tags?: string[];
+  severity: "low" | "medium" | "high" | "critical";
+  categoryKey: string;
+  prioritySuggestion: string;
   confidence: number;
-  sourceAgent?: string | null;
+  missingInformation: string[];
+  nextSteps: string[];
+  draftReply: string;
 };
 
-export type AiMemoryRow = {
-  id: string;
-  memory_layer: "working" | "episodic" | "semantic";
-  title: string;
-  summary: string;
-  tags: string[];
-  confidence: string | number;
-  source_agent: string | null;
-  created_at: string;
-};
-
-export type AiA2ATask = {
-  id: string;
-  correlation_id: string;
-  task_type: string;
-  sender_agent: string;
-  recipient_agent: string;
-  status: string;
-  deadline_at: string | null;
-  created_at: string;
-};
-
-export type AiA2AMessage = {
-  id: string;
-  task_id: string | null;
-  correlation_id: string;
-  message_type: string;
-  sender_agent: string;
-  recipient_agent: string;
-  result_status: string | null;
-  auth_signature: string;
-  created_at: string;
-};
-
-export type AiRun = {
+export type AiTicketAssist = {
   id: string;
   ticket_id: string;
-  trigger_source: "manual" | "outbox";
-  status: "queued" | "running" | "awaiting_approval" | "completed" | "failed" | "budget_exceeded";
-  current_node: string | null;
-  triage_output: AiTriageOutput | null;
-  final_output?: {
-    triage?: AiTriageOutput;
-    retrieved_knowledge?: AiKnowledgeCitation[];
-    retrieved_memories?: AiRecalledMemory[];
-    specialist_findings?: AiSpecialistFinding[];
-    diagnosis?: AiDiagnosisOutput | null;
-  } | null;
-  budget: {
-    maxSteps?: number;
-    stepsUsed?: number;
-    maxTokens?: number;
-    tokensUsed?: number;
-    revisionsUsed?: number;
-  };
-  error: string | null;
-  human_feedback: "helpful" | "inaccurate" | null;
-  human_feedback_note: string | null;
-  human_feedback_at: string | null;
-  started_at: string | null;
-  completed_at: string | null;
-  created_at: string;
-};
-
-export type AiRunStep = {
-  id: string;
-  step_index: number;
-  agent_key: string;
-  node_name: string;
-  status: "running" | "completed" | "failed" | "skipped";
-  duration_ms: number;
-  input_tokens: number;
-  output_tokens: number;
-  output_payload: Record<string, unknown> | null;
-  error: string | null;
-  created_at: string;
-};
-
-export type AiToolExecution = {
-  id: string;
-  tool_name: string;
-  status: string;
-  latency_ms: number;
-  output_summary: Record<string, unknown> | null;
-  error: string | null;
-};
-
-export type AiModelUsage = {
-  id: string;
-  agent_key: string;
+  trigger_source: "manual" | "auto";
+  status: "completed" | "failed";
   provider: string;
   model: string;
-  prompt_version: string;
+  result: AiTicketAssistResult | null;
+  citations: AiKnowledgeCitation[];
   input_tokens: number;
   output_tokens: number;
   latency_ms: number;
-  estimated_cost_usd: string;
-};
-
-export type AiApproval = {
-  id: string;
-  run_id: string;
-  ticket_id: string;
-  ticket_number?: string;
-  ticket_subject?: string;
-  agent_key: string;
-  action_type:
-    | "update_ticket_priority"
-    | "reassign_ticket_team"
-    | "post_internal_note"
-    | "post_public_reply";
-  title: string;
-  rationale: string;
-  risk_level: "low" | "medium" | "high";
-  payload: Record<string, unknown>;
-  supporting_evidence: string[];
-  status: "pending" | "approved" | "rejected" | "executed" | "failed";
-  decided_by_name?: string | null;
-  decision_note: string | null;
-  decided_at: string | null;
-  executed_at: string | null;
-  execution_result: Record<string, unknown> | null;
+  estimated_cost_usd: string | number;
+  human_feedback: "helpful" | "inaccurate" | null;
+  human_feedback_at: string | null;
   error: string | null;
   created_at: string;
-};
-
-export type AiDashboardMetrics = {
-  periodDays: number;
-  summary: {
-    total_runs: number;
-    active_runs: number;
-    awaiting_approval_runs: number;
-    completed_runs: number;
-    failed_runs: number;
-    avg_duration_ms: number;
-    total_tokens: number;
-    total_input_tokens: number;
-    total_output_tokens: number;
-    estimated_cost_usd: number;
-    avg_llm_latency_ms: number;
-    pending_approvals: number;
-    executed_approvals: number;
-    rejected_approvals: number;
-    indexed_documents: number;
-    knowledge_chunks: number;
-    embedded_chunks: number;
-    helpful_runs: number;
-    inaccurate_runs: number;
-    human_accuracy_percent: number | null;
-    memories: { working: number; episodic: number; semantic: number };
-  };
-  evaluations: {
-    approved: number;
-    revise: number;
-    insufficient_evidence: number;
-    avg_confidence: number;
-    avg_evidence_sufficiency: number;
-  };
-  by_model: Array<{
-    provider: string;
-    model: string;
-    calls: number;
-    input_tokens: number;
-    output_tokens: number;
-    avg_latency_ms: number;
-    estimated_cost_usd: number;
-  }>;
-  by_agent: Array<{
-    agent_key: string;
-    executions: number;
-    succeeded: number;
-    failed: number;
-    avg_duration_ms: number;
-    total_tokens: number;
-    success_rate: number;
-  }>;
-  recent_runs: Array<{
-    id: string;
-    ticket_id: string;
-    ticket_number: string;
-    ticket_subject: string;
-    status: string;
-    severity: string | null;
-    tokens_used: number;
-    created_at: string;
-    completed_at: string | null;
-  }>;
-};
-
-export type AiAgentDefinition = {
-  id: string;
-  agent_key: string;
-  display_name: string;
-  role_description: string;
-  allowed_tools: string[];
-  model_config: Record<string, unknown>;
-  limits: Record<string, unknown>;
-  is_active: boolean;
-  updated_at: string;
-};
-
-export type AiRunDetail = {
-  run: AiRun;
-  steps: AiRunStep[];
-  tool_executions: AiToolExecution[];
-  model_usage: AiModelUsage[];
-  plans?: AiPlan[];
-  plan_tasks?: AiPlanTask[];
-  evaluations?: AiEvaluation[];
-  a2a_tasks?: AiA2ATask[];
-  a2a_messages?: AiA2AMessage[];
-  run_memories?: AiMemoryRow[];
-  approvals?: AiApproval[];
 };
