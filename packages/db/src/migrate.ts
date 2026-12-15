@@ -52,21 +52,6 @@ async function main() {
       await client.query(`grant usage on schema ai to ${role}`);
       await client.query(`grant select, insert, update, delete on all tables in schema ai to ${role}`);
       await client.query(`grant usage, select on all sequences in schema ai to ${role}`);
-      await client.query(
-        `revoke delete on ai.ai_run_steps, ai.ai_tool_executions, ai.ai_model_usage from ${role}`,
-      );
-      const evalTable = await client.query<{ exists: string | null }>(
-        "select to_regclass('ai.ai_evaluations')::text as exists",
-      );
-      if (evalTable.rows[0]?.exists) {
-        await client.query(`revoke delete on ai.ai_evaluations from ${role}`);
-      }
-      const messagesTable = await client.query<{ exists: string | null }>(
-        "select to_regclass('ai.ai_messages')::text as exists",
-      );
-      if (messagesTable.rows[0]?.exists) {
-        await client.query(`revoke update, delete on ai.ai_messages from ${role}`);
-      }
     }
     console.log(`granted privileges to ${role}`);
   } finally {
